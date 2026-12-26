@@ -121,6 +121,12 @@ default output. The port can be changed in the Connect dialog or with `--port <P
 - The page needs a secure context (HTTPS) for a Screen Wake Lock, and this app serves plain
   HTTP over the LAN. **Keep the tab in the foreground while listening**; locking the phone or
   switching apps may pause audio in some browsers. This is a known limitation, not a bug.
+- Browsers only expose `AudioWorklet` in secure contexts (HTTPS or localhost), so on a phone
+  opened via `http://<lan-ip>:8765/` the page automatically uses a `ScriptProcessorNode` player
+  with the same ring buffer, prebuffer, gain/limiter and drift trimming (≈85 ms of browser
+  buffering at 48 kHz). `AudioWorklet` is used when the page is served over HTTPS.
+- Default stream is mono 48 kHz; use the Output selector on the PC (or the stream indicator on
+  the phone) for stereo. The phone shows which layout is active.
 - Volume is controlled on the phone (media volume) plus the in-page gain boost (0…+12 dB,
   with a soft limiter above about −1.4 dBFS so boosted audio clips gracefully).
 

@@ -7,7 +7,9 @@ const LS = { gain: 'ps.gainDb', target: 'ps.targetMs', muted: 'ps.muted' };
 
 const state = {
   ctx: null,
-  node: null,
+  // Uniform player facade: push(interleavedF32, channels), flush(), setConfig(...).
+  // Backed by an AudioWorklet when available, else by a ScriptProcessorNode.
+  player: null,
   ws: null,
   started: false,
   channels: 1,
@@ -39,7 +41,8 @@ function updateLatencyInfo() {
   if (!state.ctx) return;
   const base = state.ctx.baseLatency || 0;
   const out = state.ctx.outputLatency || 0;
-  $('latencyText').textContent = `${Math.round((base + out) * 1000)} ms`;
+  const block = (state.player && state.player.blockLatencyMs) || 0;
+  $('latencyText').textContent = `${Math.round((base + out) * 1000 + block)} ms`;
 }
 
 function refreshLabels() {
@@ -57,13 +60,16 @@ function gainLinear() {
 }
 
 function pushConfig() {
-  if (!state.node) return;
-  state.node.port.postMessage({
-    type: 'config',
+  if (!state.player) return;
+  state.player.setConfig({
     gain: gainLinear(),
     targetMs: state.cfg.targetMs,
     muted: state.cfg.muted,
   });
+}
+
+function flushPlayer() {
+  if (state.player) state.player.flush();
 }
 
 function onStats(m) {
@@ -80,9 +86,211 @@ function onStats(m) {
   } else {
     setStatus('Live', 'live');
   }
-  if (m.underruns > 0 && m.playing) {
-    // keep "Live" but no extra badge needed; buffer row shows jitter
+}
+
+// ---------------------------------------------------------------- audio players
+
+// AudioWorklet-backed player (best latency; only available in secure contexts, i.e. https://
+// or localhost). The DSP lives in /worklet.js.
+function makeWorkletPlayer(ctx, node) {
+  return {
+    kind: 'worklet',
+    blockLatencyMs: 128 / ctx.sampleRate * 1000,
+    push(data, ch) {
+      node.port.postMessage({ type: 'pcm', data, channels: ch }, [data.buffer]);
+    },
+    flush() {
+      node.port.postMessage({ type: 'flush' });
+    },
+    setConfig(cfg) {
+      node.port.postMessage({ type: 'config', gain: cfg.gain, targetMs: cfg.targetMs, muted: cfg.muted });
+    },
+  };
+}
+
+// ScriptProcessorNode-backed player, used when AudioWorklet is unavailable.
+// Browsers only expose `AudioContext.audioWorklet` in secure contexts (HTTPS or localhost), and
+// this app is normally opened as http://<lan-ip>:8765/ on the phone, so the fallback is the
+// common path there. It implements the same ring buffer / prebuffer / soft-limiter logic as
+// worklet.js, on the main thread, with a larger block (2048 frames ≈ 43 ms at 48 kHz).
+class ScriptPlayer {
+  constructor(ctx, bufferSize) {
+    this.kind = 'script';
+    this.ctx = ctx;
+    this.rate = ctx.sampleRate;
+    this.bufferSize = bufferSize;
+    this.blockLatencyMs = (bufferSize / this.rate) * 1000;
+    this.cap = 4 * this.rate;
+    this.L = new Float32Array(this.cap);
+    this.R = new Float32Array(this.cap);
+    this.w = 0; // absolute frame indices (not modulo)
+    this.r = 0;
+    this.playing = false;
+    this.gain = 1;
+    this.targetMs = 70;
+    this.muted = false;
+    this.underruns = 0;
+    this.trimBlocks = 0;
+    this.lastReport = 0;
+    this.lastReportedPlaying = false;
+
+    this.node = ctx.createScriptProcessor(bufferSize, 0, 2);
+    this.node.onaudioprocess = (ev) => this.process(ev);
+    this.node.connect(ctx.destination);
   }
+
+  targetSamples() {
+    return Math.round((this.rate * this.targetMs) / 1000);
+  }
+
+  setConfig(cfg) {
+    if (typeof cfg.gain === 'number') this.gain = cfg.gain;
+    if (typeof cfg.targetMs === 'number') this.targetMs = cfg.targetMs;
+    if (typeof cfg.muted === 'boolean') this.muted = cfg.muted;
+  }
+
+  flush() {
+    this.w = this.r = 0;
+    this.playing = false;
+    this.trimBlocks = 0;
+  }
+
+  push(data, ch) {
+    const n = Math.floor(data.length / ch);
+    if (n <= 0) return;
+    if (this.w - this.r + n > this.cap) {
+      // Overrun: drop the oldest frames.
+      this.r = this.w + n - this.cap;
+    }
+    const cap = this.cap;
+    const L = this.L;
+    const R = this.R;
+    if (ch === 2) {
+      for (let i = 0; i < n; i++) {
+        const idx = (this.w + i) % cap;
+        L[idx] = data[i * 2];
+        R[idx] = data[i * 2 + 1];
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const idx = (this.w + i) % cap;
+        const v = data[i];
+        L[idx] = v;
+        R[idx] = v;
+      }
+    }
+    this.w += n;
+  }
+
+  soft(x) {
+    const a = Math.abs(x);
+    if (a <= 0.85) return x;
+    const s = x < 0 ? -1 : 1;
+    return s * (0.85 + 0.15 * Math.tanh((a - 0.85) / 0.15));
+  }
+
+  report(force) {
+    const now = performance.now();
+    if (!force && now - this.lastReport < 50) return;
+    this.lastReport = now;
+    // Reports happen at the end of a block, after consuming `bufferSize` frames. Add the block
+    // back so the meter shows the buffer level at the start of the block (what the listener
+    // actually has queued) instead of the trough.
+    const extra = this.playing ? this.bufferSize : 0;
+    onStats({
+      bufferMs: ((this.w - this.r + extra) / this.rate) * 1000,
+      underruns: this.underruns,
+      playing: this.playing,
+    });
+  }
+
+  process(ev) {
+    const out = ev.outputBuffer;
+    const L = out.getChannelData(0);
+    const R = out.numberOfChannels > 1 ? out.getChannelData(1) : L;
+    const frames = L.length;
+    const target = this.targetSamples();
+
+    if (!this.playing) {
+      if (this.w - this.r >= target) {
+        this.playing = true;
+        this.report(true);
+      } else {
+        L.fill(0);
+        if (R !== L) R.fill(0);
+        this.report(false);
+        return;
+      }
+    }
+
+    // Gentle drift correction: when the buffer runs well above target, consume a few extra
+    // frames per block for a while (≈0.8 % faster) instead of dropping a whole chunk.
+    const trimPerBlock = Math.max(1, Math.round(frames / 128));
+    if (this.w - this.r > target + this.rate * 0.05 && this.trimBlocks <= 0) {
+      this.trimBlocks = Math.max(1, Math.round((2000 * 128) / frames));
+    }
+
+    let under = false;
+    const cap = this.cap;
+    const gain = this.gain;
+    const muted = this.muted;
+    const useGain = !muted && gain !== 1;
+    let i = 0;
+    for (; i < frames; i++) {
+      if (this.r >= this.w) {
+        under = true;
+        break;
+      }
+      const idx = this.r % cap;
+      let l = this.L[idx];
+      let r = this.R[idx];
+      this.r++;
+      if (muted) {
+        l = 0;
+        r = 0;
+      } else if (useGain) {
+        l = this.soft(l * gain);
+        r = this.soft(r * gain);
+      }
+      L[i] = l;
+      R[i] = r;
+    }
+    if (under) {
+      for (; i < frames; i++) {
+        L[i] = 0;
+        if (R !== L) R[i] = 0;
+      }
+      this.playing = false;
+      this.underruns++;
+      this.trimBlocks = 0;
+      this.lastReportedPlaying = false;
+      this.report(true);
+      return;
+    }
+
+    if (this.trimBlocks > 0) {
+      this.r = Math.min(this.w, this.r + trimPerBlock);
+      this.trimBlocks--;
+    }
+    if (this.playing !== this.lastReportedPlaying) {
+      this.lastReportedPlaying = this.playing;
+      this.report(true);
+    } else {
+      this.report(false);
+    }
+  }
+}
+
+function createScriptPlayer(ctx) {
+  if (typeof ctx.createScriptProcessor !== 'function') {
+    throw new Error(
+      'this browser exposes neither AudioWorklet nor ScriptProcessor on an insecure (http://) page'
+    );
+  }
+  // 2048 frames ≈ 43 ms at 48 kHz; 1024 for slow phones would add more glitches than it saves.
+  const size = 2048;
+  const player = new ScriptPlayer(ctx, size);
+  return player;
 }
 
 // ---------------------------------------------------------------- audio pipeline
@@ -105,7 +313,7 @@ function resampleInterleaved(f32, ch, ratio) {
 }
 
 function onAudio(buf) {
-  if (!state.node || buf.byteLength < 8) return;
+  if (!state.player || buf.byteLength < 8) return;
   const dv = new DataView(buf);
   const index = Number(dv.getBigUint64(0, true));
   const sampleCount = (buf.byteLength - 8) >> 1;
@@ -113,7 +321,7 @@ function onAudio(buf) {
 
   // The server resets the sample index whenever the stream (re)starts or changes layout.
   if (state.lastIndex >= 0 && index !== state.lastIndex + WIRE_CHUNK_FRAMES) {
-    state.node.port.postMessage({ type: 'flush' });
+    flushPlayer();
   }
   state.lastIndex = index;
 
@@ -132,7 +340,7 @@ function onAudio(buf) {
     f32 = resampleInterleaved(f32, ch, state.ctx.sampleRate / WIRE_RATE);
   }
   if (f32.length === 0) return;
-  state.node.port.postMessage({ type: 'pcm', data: f32, channels: ch }, [f32.buffer]);
+  state.player.push(f32, ch);
 }
 
 function onControl(msg) {
@@ -143,7 +351,7 @@ function onControl(msg) {
     if (msg.type === 'stream') {
       // Layout may have changed and the index restarts; drop stale buffered audio.
       state.lastIndex = -1;
-      if (state.node) state.node.port.postMessage({ type: 'flush' });
+      flushPlayer();
     }
     updateStreamInfo();
     if (state.streaming) {
@@ -165,18 +373,35 @@ async function start() {
     } catch (e) {
       ctx = new AudioContext({ latencyHint: 'interactive' });
     }
-    await ctx.audioWorklet.addModule('/worklet.js');
-    const node = new AudioWorkletNode(ctx, 'pcm-player', {
-      numberOfInputs: 0,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-    });
-    node.connect(ctx.destination);
-    node.port.onmessage = (ev) => {
-      if (ev.data && ev.data.type === 'stats') onStats(ev.data);
-    };
     state.ctx = ctx;
-    state.node = node;
+
+    // AudioWorklet is only exposed in secure contexts (https:// or localhost). The phone page
+    // is normally served over plain http://<lan-ip>, where `ctx.audioWorklet` is undefined, so
+    // fall back to a ScriptProcessorNode player.
+    let player = null;
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      try {
+        await ctx.audioWorklet.addModule('/worklet.js');
+        const node = new AudioWorkletNode(ctx, 'pcm-player', {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        node.connect(ctx.destination);
+        node.port.onmessage = (ev) => {
+          if (ev.data && ev.data.type === 'stats') onStats(ev.data);
+        };
+        player = makeWorkletPlayer(ctx, node);
+      } catch (err) {
+        console.warn('AudioWorklet failed, falling back to ScriptProcessor:', err);
+        player = null;
+      }
+    }
+    if (!player) {
+      player = createScriptPlayer(ctx);
+    }
+
+    state.player = player;
     await ctx.resume();
     pushConfig();
 
@@ -192,6 +417,7 @@ async function start() {
   } catch (err) {
     console.error(err);
     state.started = false;
+    state.player = null;
     $('startBtn').disabled = false;
     alert('Could not start audio: ' + (err && err.message ? err.message : err));
   }
@@ -232,7 +458,7 @@ function connectWS() {
     state.ws = null;
     state.streaming = false;
     state.lastIndex = -1;
-    if (state.node) state.node.port.postMessage({ type: 'flush' });
+    flushPlayer();
     setStatus('Reconnecting…', 'bad');
     scheduleReconnect();
   };

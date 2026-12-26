@@ -89,12 +89,16 @@ pub fn audio_thread_main(mut rx: mpsc::UnboundedReceiver<AudioCmd>) {
                     }
                     let c = ensure_ctrl(&mut ctrl)?;
 
-                    // Best-effort recovery of a sink left behind by a previous crash.
-                    if let Some(stale) = RuntimeState::load() {
-                        match cleanup_stale(c, Some(&stale)) {
-                            Ok(note) => tracing::info!("stale cleanup: {note}"),
-                            Err(e) => tracing::warn!("stale cleanup failed: {e:#}"),
+                    // Best-effort recovery of a sink left behind by a previous crash or killed
+                    // instance, even when the state file is missing or belongs to another
+                    // installation (native vs Flatpak keep separate config/cache dirs).
+                    let stale = RuntimeState::load();
+                    match cleanup_stale(c, stale.as_ref()) {
+                        Ok(note) if note != "nothing to clean up" => {
+                            tracing::info!("stale cleanup: {note}")
                         }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!("stale cleanup failed: {e:#}"),
                     }
 
                     let previous = c.default_sink()?;
