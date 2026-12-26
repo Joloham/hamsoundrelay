@@ -200,8 +200,12 @@ soft limiter.
   `phonespeaker --restore` (or `flatpak run --command=phonespeaker io.github.joloham.PhoneSpeaker --restore`).
   Starting the app again also performs the cleanup automatically.
 - **Phone can't connect:** make sure both devices are on the same network and the PC firewall
-  allows TCP 8765; some networks have "client isolation" enabled, which blocks phone ↔ PC
-  traffic. `--port` can move the server to another port.
+  allows TCP 8765. On a PC with ufw enabled (default deny incoming), run for example
+  `sudo ufw allow from 192.168.100.0/24 to any port 8765 proto tcp comment 'Phone Speaker'`
+  (adjust the subnet to your LAN, and the port if you changed it). Some networks have "client
+  isolation" enabled, which blocks phone ↔ PC traffic; `--port` can move the server to another
+  port. If the PC itself can open `http://<lan-ip>:8765/` but the phone cannot, the firewall or
+  network isolation is the cause, not the app.
 - **Another process already uses port 8765:** change the port with `--port` or in the Connect
   dialog.
 - **No audio on the phone:** tap the page first (autoplay policy), check the phone's media
