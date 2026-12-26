@@ -1,0 +1,7 @@
+/target
+/dist
+/build-dir
+/.flatpak-builder
+/flatpak/build-dir
+/flatpak/.flatpak-builder
+*.log

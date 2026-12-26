@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Phone Speaker
+Comment=Use your phone as a speaker for this PC
+Exec=phonespeaker
+Icon=io.github.joloham.PhoneSpeaker
+Terminal=false
+Type=Application
+Categories=Audio;AudioVideo;Utility;
+Keywords=audio;speaker;phone;stream;cast;
+StartupNotify=true

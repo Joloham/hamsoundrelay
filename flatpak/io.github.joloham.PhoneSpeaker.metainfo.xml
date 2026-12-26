@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.joloham.PhoneSpeaker</id>
+  <name>Phone Speaker</name>
+  <summary>Use your phone as a speaker for this PC</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Phone Speaker streams the audio playing on your Linux PC to any phone on the same
+      Wi-Fi / LAN. The phone only needs a web browser: scan the QR code shown by the app,
+      tap “Tap to start audio” and the phone becomes an extra speaker.
+    </p>
+    <p>
+      By default the PC keeps playing through its own speakers or headset as well
+      (“Phone + PC speakers”); switch to “Phone only” to silence the PC while streaming.
+      Audio is mono by default, with a stereo option, and the phone page offers volume
+      boost, mute and a latency/buffer slider.
+    </p>
+    <p>
+      No native app is needed on the phone and nothing leaves your local network. The
+      previous default audio output is restored when streaming stops or the window closes;
+      if the app is killed, the next launch (or “phonespeaker --restore”) cleans up.
+    </p>
+    <p>
+      Known limitations: the phone page needs a secure context for a wake lock, so the
+      screen may sleep and pause audio in some mobile browsers. Keep the page in the
+      foreground while listening. Per-app routing is not supported yet.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.joloham.PhoneSpeaker.desktop</launchable>
+  <provides>
+    <binary>phonespeaker</binary>
+  </provides>
+  <requires>
+    <display>Graphical</display>
+    <internet>always</internet>
+  </requires>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <developer id="io.github.joloham">
+    <name>joloham</name>
+  </developer>
+  <url type="homepage">https://github.com/joloham/phonespeaker</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-26">
+      <description>
+        <p>First release.</p>
+        <ul>
+          <li>Stream PC audio to a phone browser over the LAN (WebSocket + PCM).</li>
+          <li>Phone + PC speakers tee, or phone only; mono or stereo.</li>
+          <li>Phone page with QR code, gain, mute, buffer slider and live status.</li>
+          <li>Restores the previous default output on stop, close, crash or via --restore.</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+</component>

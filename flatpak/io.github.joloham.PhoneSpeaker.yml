@@ -1,0 +1,53 @@
+app-id: io.github.joloham.PhoneSpeaker
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: phonespeaker
+
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+
+build-options:
+  # The Rust toolchain comes from the rust-stable SDK extension.
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    # flatpak-cargo-generator writes the vendored-source config and crates to
+    # `cargo/` in the module's build dir, so point CARGO_HOME there.
+    - CARGO_HOME=/run/build/phonespeaker/cargo
+
+finish-args:
+  # LAN access for the embedded HTTP / WebSocket server.
+  - --share=network
+  # PipeWire / PulseAudio client socket, used for the null sink, capture and local tee.
+  - --socket=pulseaudio
+  # Window (GTK4 on Wayland, X11 fallback).
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Sandboxed clients are "restricted" in PipeWire and may not change the default sink.
+  # Only that one operation (set-default-sink / restore) is delegated to the host via
+  # `flatpak-spawn --host pactl ...`; null-sink loading and capture stay in-process.
+  - --talk-name=org.freedesktop.Flatpak
+  - --env=RUST_LOG=phonespeaker=info
+
+modules:
+  - name: phonespeaker
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline --locked
+      - install -Dm755 target/release/phonespeaker /app/bin/phonespeaker
+      - install -Dm644 flatpak/io.github.joloham.PhoneSpeaker.desktop
+        /app/share/applications/io.github.joloham.PhoneSpeaker.desktop
+      - install -Dm644 flatpak/io.github.joloham.PhoneSpeaker.metainfo.xml
+        /app/share/metainfo/io.github.joloham.PhoneSpeaker.metainfo.xml
+      - install -Dm644 flatpak/icons/io.github.joloham.PhoneSpeaker.svg
+        /app/share/icons/hicolor/scalable/apps/io.github.joloham.PhoneSpeaker.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - .git
+          - build-dir
+          - .flatpak-builder
+      - cargo-sources.json

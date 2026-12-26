@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16171b">
+<title>Phone Speaker</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<div id="start" class="overlay">
+  <div class="panel">
+    <div class="logo" aria-hidden="true">🔊</div>
+    <h1>Phone Speaker</h1>
+    <p class="dim">Use this phone as a speaker for your PC.</p>
+    <button id="startBtn" class="primary" type="button">Tap to start audio</button>
+    <p class="dim small">Keep this tab in the foreground while listening. Some browsers pause audio when the screen locks.</p>
+  </div>
+</div>
+
+<main id="app" hidden>
+  <header>
+    <h1>Phone Speaker</h1>
+    <span id="status" class="pill">Connecting…</span>
+  </header>
+
+  <section class="card">
+    <div class="meter" aria-hidden="true">
+      <div id="fill"></div>
+      <div id="targetMark"></div>
+    </div>
+    <div class="row"><span>Buffer</span><span id="bufferText">–</span></div>
+    <div class="row"><span>Stream</span><span id="streamText">–</span></div>
+    <div class="row"><span>Output latency</span><span id="latencyText">–</span></div>
+  </section>
+
+  <section class="card">
+    <label class="row" for="gain"><span>Volume boost</span><span id="gainText">+0 dB</span></label>
+    <input id="gain" type="range" min="0" max="12" step="1" value="0">
+    <label class="row" for="target"><span>Buffer target</span><span id="targetText">70 ms</span></label>
+    <input id="target" type="range" min="40" max="200" step="10" value="70">
+    <button id="mute" class="secondary" type="button">Mute</button>
+  </section>
+
+  <p class="dim small note">Keep this tab in the foreground while listening. Screen lock may pause audio in some browsers.</p>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>
