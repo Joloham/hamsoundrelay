@@ -7,11 +7,11 @@ your local network, and restores your previous audio output when you stop.
 
 Built with the help of an LLM.
 
-![Ham Sound Relay main window](README_Images/main.png)
-
-![Connect dialog with QR code](README_Images/qr.png)
-
-![Phone web page](README_Images/web.jpg)
+<p align="center">
+  <a href="README_Images/main.png"><img src="README_Images/main.png" alt="Ham Sound Relay main window" width="300"></a>
+  <a href="README_Images/qr.png"><img src="README_Images/qr.png" alt="Connect dialog with QR code" width="300"></a>
+  <a href="README_Images/web.jpg"><img src="README_Images/web.jpg" alt="Phone web page" width="146"></a>
+</p>
 
 ## Features
 
