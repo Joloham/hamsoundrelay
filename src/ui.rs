@@ -2,29 +2,61 @@
 
 use crate::config::{Channels, OutputMode, Settings};
 use crate::core::{Command, CoreHandle};
-use crate::shared::{RunState, Shared, Snapshot};
+use crate::shared::{Listener, RunState, Shared, Snapshot};
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::f64::consts::PI;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio::runtime::Handle as RtHandle;
 
-const APP_ID: &str = "io.github.joloham.PhoneSpeaker";
+const APP_ID: &str = "io.github.joloham.HamSoundRelay";
+
+const CSS: &str = r#"
+.status-card { padding: 16px 18px; border-radius: 14px; }
+.status-dot { font-size: 15px; }
+.status-dot.idle { color: alpha(#9a9a9a, 0.8); }
+.status-dot.busy { color: #f5c211; }
+.status-dot.live { color: #2ec27e; }
+.status-dot.error { color: #e01b24; }
+.error-banner { padding: 10px 14px; border-radius: 12px; background-color: alpha(#e01b24, 0.12); }
+.error-banner image { color: #e01b24; }
+"#;
+
+static STYLE_INIT: Once = Once::new();
+
+fn install_css() {
+    STYLE_INIT.call_once(|| {
+        let Some(display) = gtk::gdk::Display::default() else { return };
+        let provider = gtk::CssProvider::new();
+        provider.load_from_data(CSS);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    });
+}
 
 #[derive(Clone)]
 struct Widgets {
+    status_dot: gtk::Label,
     state_label: gtk::Label,
     detail_label: gtk::Label,
-    stream_switch: gtk::Switch,
+    stream_row: adw::SwitchRow,
     updating_switch: Rc<Cell<bool>>,
-    mode_dd: gtk::DropDown,
-    channels_dd: gtk::DropDown,
-    phones_label: gtk::Label,
+    mode_dd: adw::ComboRow,
+    channels_dd: adw::ComboRow,
+    phones_group: adw::PreferencesGroup,
+    phones_list: gtk::ListBox,
+    phones_sig: Rc<RefCell<(Vec<u64>, Option<String>)>>,
+    phone_rows: Rc<RefCell<Vec<(u64, adw::ActionRow)>>>,
+    error_banner: gtk::Box,
     error_label: gtk::Label,
 }
 
@@ -42,6 +74,7 @@ pub fn run(
         let rt_handle = rt.handle().clone();
         let settings = settings.clone();
         app.connect_activate(move |app| {
+            install_css();
             build_window(app, &handle, &shared, &rt_handle, &settings);
         });
     }
@@ -60,82 +93,96 @@ fn build_window(
 ) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Phone Speaker")
+        .title("Ham Sound Relay")
         .default_width(480)
-        .default_height(660)
+        .default_height(720)
         .build();
 
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&adw::WindowTitle::new(
-        "Phone Speaker",
+        "Ham Sound Relay",
         "Stream PC audio to your phone",
     )));
     toolbar.add_top_bar(&header);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
     content.set_margin_top(18);
     content.set_margin_bottom(24);
-    content.set_margin_start(16);
-    content.set_margin_end(16);
+    content.set_margin_start(14);
+    content.set_margin_end(14);
 
-    // ---- status card ----
-    let status_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    // ---- status hero ----
+    let status_card = gtk::Box::new(gtk::Orientation::Horizontal, 14);
     status_card.add_css_class("card");
-    status_card.set_margin_top(4);
-    status_card.set_margin_bottom(4);
+    status_card.add_css_class("status-card");
+    let status_dot = gtk::Label::new(Some("●"));
+    status_dot.add_css_class("status-dot");
+    status_dot.add_css_class("idle");
+    status_dot.set_valign(gtk::Align::Start);
+    status_dot.set_margin_top(5);
+    let status_texts = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    status_texts.set_hexpand(true);
     let state_label = gtk::Label::new(Some("Idle"));
-    state_label.add_css_class("title-3");
+    state_label.add_css_class("title-2");
     state_label.set_xalign(0.0);
+    state_label.set_wrap(true);
     let detail_label = gtk::Label::new(Some("Not streaming."));
     detail_label.add_css_class("dim-label");
     detail_label.set_xalign(0.0);
     detail_label.set_wrap(true);
-    status_card.append(&state_label);
-    status_card.append(&detail_label);
+    status_texts.append(&state_label);
+    status_texts.append(&detail_label);
+    status_card.append(&status_dot);
+    status_card.append(&status_texts);
     content.append(&status_card);
 
-    // ---- stream switch ----
-    let stream_card = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    stream_card.add_css_class("card");
+    // ---- stream settings ----
+    let stream_group = adw::PreferencesGroup::new();
+    stream_group.set_title("Stream");
 
-    let switch_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let switch_title = gtk::Label::new(Some("Stream to phone"));
-    switch_title.add_css_class("heading");
-    switch_title.set_hexpand(true);
-    switch_title.set_xalign(0.0);
-    let stream_switch = gtk::Switch::new();
-    stream_switch.set_valign(gtk::Align::Center);
-    switch_row.append(&switch_title);
-    switch_row.append(&stream_switch);
-    stream_card.append(&switch_row);
+    let stream_row = adw::SwitchRow::builder()
+        .title("Stream to phone")
+        .subtitle("Play this PC's audio on connected phones")
+        .build();
+    stream_group.add(&stream_row);
+
+    let mode_model = gtk::StringList::new(&[OutputMode::Both.label(), OutputMode::PhoneOnly.label()]);
+    let mode_dd = adw::ComboRow::builder()
+        .title("Output")
+        .subtitle("Also play on this PC, or send to phones only")
+        .model(&mode_model)
+        .build();
+    mode_dd.set_selected(match settings.mode {
+        OutputMode::Both => 0,
+        OutputMode::PhoneOnly => 1,
+    });
+    stream_group.add(&mode_dd);
+
+    let channels_model = gtk::StringList::new(&[Channels::Mono.label(), Channels::Stereo.label()]);
+    let channels_dd = adw::ComboRow::builder()
+        .title("Channels")
+        .subtitle("Mono suits most listening; pick stereo for music")
+        .model(&channels_model)
+        .build();
+    channels_dd.set_selected(match settings.channels {
+        Channels::Mono => 0,
+        Channels::Stereo => 1,
+    });
+    stream_group.add(&channels_dd);
+    content.append(&stream_group);
 
     let updating_switch = Rc::new(Cell::new(false));
     {
         let handle = handle.clone();
         let updating = updating_switch.clone();
-        stream_switch.connect_state_set(move |_, want| {
+        stream_row.connect_active_notify(move |row| {
             if !updating.get() {
-                let cmd = if want { Command::Start } else { Command::Stop };
+                let cmd = if row.is_active() { Command::Start } else { Command::Stop };
                 handle.send(cmd);
             }
-            glib::Propagation::Proceed
         });
     }
-
-    // Output mode
-    let mode_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let mode_label = gtk::Label::new(Some("Output"));
-    mode_label.add_css_class("dim-label");
-    mode_label.set_hexpand(true);
-    mode_label.set_xalign(0.0);
-    let mode_dd = gtk::DropDown::from_strings(&[
-        OutputMode::Both.label(),
-        OutputMode::PhoneOnly.label(),
-    ]);
-    mode_row.append(&mode_label);
-    mode_row.append(&mode_dd);
-    stream_card.append(&mode_row);
     {
         let handle = handle.clone();
         mode_dd.connect_selected_notify(move |dd| {
@@ -146,17 +193,6 @@ fn build_window(
             handle.send(Command::SetMode(mode));
         });
     }
-
-    // Channels
-    let ch_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let ch_label = gtk::Label::new(Some("Channels"));
-    ch_label.add_css_class("dim-label");
-    ch_label.set_hexpand(true);
-    ch_label.set_xalign(0.0);
-    let channels_dd = gtk::DropDown::from_strings(&[Channels::Mono.label(), Channels::Stereo.label()]);
-    ch_row.append(&ch_label);
-    ch_row.append(&channels_dd);
-    stream_card.append(&ch_row);
     {
         let handle = handle.clone();
         channels_dd.connect_selected_notify(move |dd| {
@@ -168,26 +204,19 @@ fn build_window(
         });
     }
 
-    content.append(&stream_card);
-
-    // ---- phones card ----
-    let phones_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    phones_card.add_css_class("card");
-    let phones_title = gtk::Label::new(Some("Connected phones"));
-    phones_title.add_css_class("heading");
-    phones_title.set_xalign(0.0);
-    let phones_label = gtk::Label::new(Some("No phones connected yet."));
-    phones_label.add_css_class("dim-label");
-    phones_label.set_xalign(0.0);
-    phones_label.set_wrap(true);
-    phones_label.set_selectable(true);
-    phones_card.append(&phones_title);
-    phones_card.append(&phones_label);
+    // ---- connected phones ----
+    let phones_group = adw::PreferencesGroup::new();
+    phones_group.set_title("Connected phones");
+    let phones_list = gtk::ListBox::new();
+    phones_list.add_css_class("boxed-list");
+    phones_list.set_selection_mode(gtk::SelectionMode::None);
+    phones_group.add(&phones_list);
+    content.append(&phones_group);
 
     let connect_btn = gtk::Button::with_label("Connect a phone…");
     connect_btn.add_css_class("pill");
     connect_btn.add_css_class("suggested-action");
-    connect_btn.set_halign(gtk::Align::Start);
+    connect_btn.set_halign(gtk::Align::Center);
     {
         let window = window.clone();
         let shared = shared.clone();
@@ -196,50 +225,57 @@ fn build_window(
             open_connect_dialog(&window, &shared, &handle);
         });
     }
-    phones_card.append(&connect_btn);
-    content.append(&phones_card);
+    content.append(&connect_btn);
 
-    // ---- error ----
+    // ---- error banner ----
+    let error_banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    error_banner.add_css_class("error-banner");
+    let error_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    error_icon.set_valign(gtk::Align::Start);
     let error_label = gtk::Label::new(None);
     error_label.add_css_class("error");
     error_label.set_wrap(true);
     error_label.set_xalign(0.0);
-    error_label.set_visible(false);
-    content.append(&error_label);
+    error_label.set_hexpand(true);
+    error_banner.append(&error_icon);
+    error_banner.append(&error_label);
+    error_banner.set_visible(false);
+    content.append(&error_banner);
 
     // ---- footer hint ----
     let note = gtk::Label::new(Some(
-        "Open the Connect dialog, scan the QR code with the phone's camera and tap “Tap to start \
-         audio”. Keep the tab in the foreground while listening — screen lock may pause audio in \
-         some browsers. Closing this window restores your previous audio output.",
+        "Closing this window restores your previous audio output. Keep the phone page in the \
+         foreground while listening — screen lock may pause audio in some browsers.",
     ));
     note.add_css_class("dim-label");
     note.add_css_class("caption");
     note.set_wrap(true);
     note.set_xalign(0.0);
+    note.set_margin_start(4);
+    note.set_margin_end(4);
     content.append(&note);
 
-    toolbar.set_content(Some(&content));
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&content)
+        .build();
+    toolbar.set_content(Some(&scroller));
     window.set_content(Some(&toolbar));
 
-    // Apply the initial settings to the dropdowns without emitting commands for them.
-    mode_dd.set_selected(match settings.mode {
-        OutputMode::Both => 0,
-        OutputMode::PhoneOnly => 1,
-    });
-    channels_dd.set_selected(match settings.channels {
-        Channels::Mono => 0,
-        Channels::Stereo => 1,
-    });
-
     let widgets = Widgets {
+        status_dot,
         state_label,
         detail_label,
-        stream_switch,
+        stream_row,
         updating_switch,
         mode_dd,
         channels_dd,
-        phones_label,
+        phones_group,
+        phones_list,
+        phones_sig: Rc::new(RefCell::new((Vec::new(), None))),
+        phone_rows: Rc::new(RefCell::new(Vec::new())),
+        error_banner,
         error_label,
     };
 
@@ -269,35 +305,88 @@ fn build_window(
     window.present();
 }
 
-fn apply_snapshot(w: &Widgets, snap: &Snapshot) {
-    w.state_label.set_text(&snap.state.label());
+fn listener_subtitle(l: &Listener) -> String {
+    let mut parts = vec![l.ip.clone()];
+    if let Some(ms) = l.buffer_ms {
+        parts.push(format!("buffer {ms} ms"));
+    }
+    if let Some(u) = l.underruns {
+        if u > 0 {
+            parts.push(format!("{u} underruns"));
+        }
+    }
+    parts.join(" · ")
+}
 
-    let detail = match &snap.state {
-        RunState::Idle => "Not streaming.".to_string(),
-        RunState::Starting => "Setting up the virtual output and capture…".to_string(),
-        RunState::Stopping => "Restoring your audio output…".to_string(),
-        RunState::Streaming => match (snap.mode, snap.previous_sink.as_deref()) {
-            (OutputMode::Both, Some(prev)) => {
-                format!("Playing on this PC too ({prev}) and on the connected phones.")
+fn rebuild_phones(w: &Widgets, snap: &Snapshot) {
+    while let Some(child) = w.phones_list.first_child() {
+        w.phones_list.remove(&child);
+    }
+    let mut rows = w.phone_rows.borrow_mut();
+    rows.clear();
+    if snap.listeners.is_empty() {
+        let subtitle = match &snap.url {
+            Some(url) => format!("Open {url} on your phone to join"),
+            None => "The local server is not running yet.".to_string(),
+        };
+        let empty = adw::ActionRow::builder()
+            .title("No phones connected yet")
+            .subtitle(&subtitle)
+            .build();
+        empty.add_prefix(&gtk::Image::from_icon_name("phone-symbolic"));
+        w.phones_list.append(&empty);
+    } else {
+        for l in &snap.listeners {
+            let row = adw::ActionRow::builder()
+                .title(&l.label)
+                .subtitle(listener_subtitle(l))
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name("phone-symbolic"));
+            w.phones_list.append(&row);
+            rows.push((l.id, row));
+        }
+    }
+}
+
+fn apply_snapshot(w: &Widgets, snap: &Snapshot) {
+    let state_text = match &snap.state {
+        RunState::Error(_) => "Error".to_string(),
+        other => other.label(),
+    };
+    w.state_label.set_text(&state_text);
+
+    let (dot_cls, detail) = match &snap.state {
+        RunState::Idle => ("idle", "Not streaming. Flip the switch to start.".to_string()),
+        RunState::Starting => {
+            ("busy", "Setting up the virtual audio output and capture…".to_string())
+        }
+        RunState::Stopping => ("busy", "Restoring your previous audio output…".to_string()),
+        RunState::Streaming => match snap.mode {
+            OutputMode::Both => {
+                ("live", "Playing on connected phones and on this PC.".to_string())
             }
-            (OutputMode::Both, None) => {
-                "Playing on the connected phones (local playback sink unknown).".to_string()
-            }
-            (OutputMode::PhoneOnly, _) => {
-                "Phone only — this PC's speakers are silent while streaming.".to_string()
-            }
+            OutputMode::PhoneOnly => (
+                "live",
+                "Playing on connected phones only — this PC is silent.".to_string(),
+            ),
         },
-        RunState::Error(_) => "Streaming stopped because of an error.".to_string(),
+        RunState::Error(_) => {
+            ("error", "Streaming stopped because of an error.".to_string())
+        }
     };
     w.detail_label.set_text(&detail);
+    for cls in ["idle", "busy", "live", "error"] {
+        w.status_dot.remove_css_class(cls);
+    }
+    w.status_dot.add_css_class(dot_cls);
 
     let active = matches!(snap.state, RunState::Streaming | RunState::Starting);
-    if w.stream_switch.is_active() != active {
+    if w.stream_row.is_active() != active {
         w.updating_switch.set(true);
-        w.stream_switch.set_active(active);
+        w.stream_row.set_active(active);
         w.updating_switch.set(false);
     }
-    w.stream_switch.set_sensitive(!snap.state.is_busy());
+    w.stream_row.set_sensitive(!snap.state.is_busy());
 
     let mode_idx = match snap.mode {
         OutputMode::Both => 0,
@@ -315,23 +404,37 @@ fn apply_snapshot(w: &Widgets, snap: &Snapshot) {
     }
 
     if snap.listeners.is_empty() {
-        let msg = match &snap.url {
-            Some(url) => format!("No phones connected yet.\nOpen {url} on your phone."),
-            None => "No phones connected yet.".to_string(),
-        };
-        w.phones_label.set_text(&msg);
+        w.phones_group.set_title("Connected phones");
     } else {
-        let lines: Vec<String> = snap.listeners.iter().map(|l| format!("• {}", l.display())).collect();
-        w.phones_label.set_text(&lines.join("\n"));
+        w.phones_group
+            .set_title(&format!("Connected phones ({})", snap.listeners.len()));
+    }
+    let sig = (
+        snap.listeners.iter().map(|l| l.id).collect::<Vec<_>>(),
+        snap.url.clone(),
+    );
+    if *w.phones_sig.borrow() != sig {
+        rebuild_phones(w, snap);
+        *w.phones_sig.borrow_mut() = sig;
+    } else {
+        let rows = w.phone_rows.borrow();
+        for (id, row) in rows.iter() {
+            if let Some(l) = snap.listeners.iter().find(|l| l.id == *id) {
+                let sub = listener_subtitle(l);
+                if row.subtitle().as_deref() != Some(sub.as_str()) {
+                    row.set_subtitle(&sub);
+                }
+            }
+        }
     }
 
     match &snap.last_error {
         Some(err) => {
             w.error_label.set_text(err);
-            w.error_label.set_visible(true);
+            w.error_banner.set_visible(true);
         }
         None => {
-            w.error_label.set_visible(false);
+            w.error_banner.set_visible(false);
         }
     }
 }
@@ -344,8 +447,7 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
 
     let dialog = adw::Dialog::builder()
         .title("Connect a phone")
-        .content_width(360)
-        .content_height(560)
+        .content_width(380)
         .build();
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -365,7 +467,7 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     hint.set_justify(gtk::Justification::Center);
     body.append(&hint);
 
-    // QR code rendered with cairo on a DrawingArea.
+    // QR code rendered with cairo on a rounded white card.
     let qr_data: Option<(usize, Vec<bool>)> = if has_server {
         qrcode::QrCode::new(url.as_bytes()).ok().map(|code| {
             let width = code.width();
@@ -376,31 +478,47 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
         None
     };
 
+    let qr_side = 264;
     let qr_area = gtk::DrawingArea::new();
-    qr_area.set_content_width(260);
-    qr_area.set_content_height(260);
-    qr_area.set_size_request(260, 260);
+    qr_area.set_content_width(qr_side);
+    qr_area.set_content_height(qr_side);
+    qr_area.set_size_request(qr_side, qr_side);
     qr_area.set_halign(gtk::Align::Center);
+    qr_area.set_visible(has_server);
     qr_area.set_draw_func(move |_, cr, w_px, h_px| {
-        let w_px = w_px as f64;
-        let h_px = h_px as f64;
+        let w = w_px as f64;
+        let h = h_px as f64;
+        // Rounded white card.
+        let r = 20.0_f64;
+        cr.new_path();
+        cr.arc(r, r, r, PI, 1.5 * PI);
+        cr.arc(w - r, r, r, 1.5 * PI, 2.0 * PI);
+        cr.arc(w - r, h - r, r, 0.0, 0.5 * PI);
+        cr.arc(r, h - r, r, 0.5 * PI, PI);
+        cr.close_path();
         cr.set_source_rgb(1.0, 1.0, 1.0);
-        if cr.paint().is_err() {
+        if cr.fill().is_err() {
             return;
         }
         let Some((width, modules)) = qr_data.as_ref() else {
             return;
         };
         let n = *width as f64;
-        let side = (w_px.min(h_px) * 0.94).floor();
+        let pad = 22.0;
+        let side = (((w.min(h) - pad * 2.0) / n).floor()) * n;
         let cell = side / n;
-        let ox = ((w_px - side) / 2.0).floor();
-        let oy = ((h_px - side) / 2.0).floor();
+        let ox = ((w - side) / 2.0).floor();
+        let oy = ((h - side) / 2.0).floor();
         cr.set_source_rgb(0.05, 0.05, 0.07);
         for y in 0..*width {
             for x in 0..*width {
                 if modules[y * width + x] {
-                    cr.rectangle(ox + x as f64 * cell, oy + y as f64 * cell, cell + 0.3, cell + 0.3);
+                    cr.rectangle(
+                        ox + x as f64 * cell,
+                        oy + y as f64 * cell,
+                        cell + 0.35,
+                        cell + 0.35,
+                    );
                 }
             }
         }
@@ -418,18 +536,27 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
         body.append(&url_label);
 
         let copy_btn = gtk::Button::with_label("Copy address");
+        copy_btn.add_css_class("pill");
         copy_btn.set_halign(gtk::Align::Center);
         {
             let parent = parent.clone();
             let url = url.clone();
+            let btn = copy_btn.clone();
             copy_btn.connect_clicked(move |_| {
                 parent.clipboard().set_text(&url);
+                btn.set_label("Copied ✓");
+                let btn = btn.clone();
+                glib::timeout_add_seconds_local(2, move || {
+                    btn.set_label("Copy address");
+                    glib::ControlFlow::Break
+                });
             });
         }
         body.append(&copy_btn);
     }
 
     // Port setting (applies immediately; listeners reconnect).
+    let port_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let port_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     port_row.set_halign(gtk::Align::Center);
     let port_label = gtk::Label::new(Some("Server port"));
@@ -437,26 +564,50 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     let port_entry = gtk::Entry::new();
     port_entry.set_width_chars(6);
     port_entry.set_max_length(5);
+    port_entry.set_input_purpose(gtk::InputPurpose::Digits);
     port_entry.set_text(&port.to_string());
     let apply_btn = gtk::Button::with_label("Apply");
     port_row.append(&port_label);
     port_row.append(&port_entry);
     port_row.append(&apply_btn);
-    body.append(&port_row);
+    port_box.append(&port_row);
+
+    let port_hint = gtk::Label::new(Some("1024–65535. Applying reconnects any connected phones."));
+    port_hint.add_css_class("dim-label");
+    port_hint.add_css_class("caption");
+    port_hint.set_wrap(true);
+    port_hint.set_justify(gtk::Justification::Center);
+    port_box.append(&port_hint);
+    body.append(&port_box);
+
     {
-        let handle = handle.clone();
-        let port_entry = port_entry.clone();
-        apply_btn.connect_clicked(move |_| {
-            match port_entry.text().trim().parse::<u16>() {
+        let apply: Rc<dyn Fn()> = {
+            let handle = handle.clone();
+            let port_entry = port_entry.clone();
+            let port_hint = port_hint.clone();
+            Rc::new(move || match port_entry.text().trim().parse::<u16>() {
                 Ok(p) if p >= 1024 => {
                     port_entry.remove_css_class("error");
+                    port_hint.remove_css_class("error");
+                    port_hint.add_css_class("dim-label");
+                    port_hint.set_text(&format!(
+                        "Port set to {p}. Reopen this dialog to refresh the QR code and address."
+                    ));
                     handle.send(Command::SetPort(p));
                 }
                 _ => {
                     port_entry.add_css_class("error");
+                    port_hint.remove_css_class("dim-label");
+                    port_hint.add_css_class("error");
+                    port_hint.set_text("Enter a port between 1024 and 65535.");
                 }
-            }
-        });
+            })
+        };
+        {
+            let apply = apply.clone();
+            apply_btn.connect_clicked(move |_| apply());
+        }
+        port_entry.connect_activate(move |_| apply());
     }
 
     let done_btn = gtk::Button::with_label("Done");
@@ -471,6 +622,10 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     }
     body.append(&done_btn);
 
-    dialog.set_child(Some(&body));
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&body)
+        .build();
+    dialog.set_child(Some(&scroller));
     dialog.present(Some(parent));
 }

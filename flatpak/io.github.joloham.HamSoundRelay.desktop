@@ -1,10 +1,10 @@
 [Desktop Entry]
-Name=Phone Speaker
+Name=Ham Sound Relay
 Comment=Use your phone as a speaker for this PC
-Exec=phonespeaker
-Icon=io.github.joloham.PhoneSpeaker
+Exec=ham-sound-relay
+Icon=io.github.joloham.HamSoundRelay
 Terminal=false
 Type=Application
 Categories=Audio;AudioVideo;Utility;
-Keywords=audio;speaker;phone;stream;cast;
+Keywords=audio;speaker;phone;stream;cast;ham;relay;
 StartupNotify=true

@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.joloham.PhoneSpeaker</id>
-  <name>Phone Speaker</name>
+  <id>io.github.joloham.HamSoundRelay</id>
+  <name>Ham Sound Relay</name>
   <summary>Use your phone as a speaker for this PC</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <description>
     <p>
-      Phone Speaker streams the audio playing on your Linux PC to any phone on the same
+      Ham Sound Relay streams the audio playing on your Linux PC to any phone on the same
       Wi-Fi / LAN. The phone only needs a web browser: scan the QR code shown by the app,
       tap “Tap to start audio” and the phone becomes an extra speaker.
     </p>
@@ -20,7 +20,7 @@
     <p>
       No native app is needed on the phone and nothing leaves your local network. The
       previous default audio output is restored when streaming stops or the window closes;
-      if the app is killed, the next launch (or “phonespeaker --restore”) cleans up.
+      if the app is killed, the next launch (or “ham-sound-relay --restore”) cleans up.
     </p>
     <p>
       Known limitations: the phone page needs a secure context for a wake lock, so the
@@ -28,9 +28,9 @@
       foreground while listening. Per-app routing is not supported yet.
     </p>
   </description>
-  <launchable type="desktop-id">io.github.joloham.PhoneSpeaker.desktop</launchable>
+  <launchable type="desktop-id">io.github.joloham.HamSoundRelay.desktop</launchable>
   <provides>
-    <binary>phonespeaker</binary>
+    <binary>ham-sound-relay</binary>
   </provides>
   <requires>
     <display>Graphical</display>
@@ -43,7 +43,7 @@
   <developer id="io.github.joloham">
     <name>joloham</name>
   </developer>
-  <url type="homepage">https://github.com/joloham/phonespeaker</url>
+  <url type="homepage">https://github.com/joloham/ham-sound-relay</url>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.1.0" date="2026-12-26">

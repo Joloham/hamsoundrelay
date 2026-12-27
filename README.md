@@ -1,8 +1,8 @@
-# Phone Speaker
+# Ham Sound Relay
 
 Turn any phone into an extra speaker for your Linux PC — no phone app, just a browser tab.
 
-Phone Speaker creates a virtual audio output, makes it the system default so everything that
+Ham Sound Relay creates a virtual audio output, makes it the system default so everything that
 plays on the PC is routed through it, captures that stream and sends it over your local network
 (WebSocket, raw PCM) to a mobile web page. The same audio can keep playing on your PC speakers
 or headset, so the phone simply joins in. When you stop, close the window, or the app crashes,
@@ -10,7 +10,7 @@ your previous audio output is restored.
 
 - **PC side:** Rust (axum WebSocket server, in-process libpulse client, GTK4 + libadwaita window).
 - **Phone side:** an embedded mobile-first web page served by the PC (`http://<lan-ip>:8765/`).
-- **Flatpak-first:** packaged as `io.github.joloham.PhoneSpeaker` on `org.gnome.Platform//51`.
+- **Flatpak-first:** packaged as `io.github.joloham.HamSoundRelay` on `org.gnome.Platform//51`.
 
 ## Features
 
@@ -25,7 +25,7 @@ your previous audio output is restored.
 - Reconnecting phone page (exponential backoff), multiple phones simultaneously (up to 32,
   slow clients are dropped instead of stalling everyone).
 - Crash-safe: the null sink and previous default sink are remembered in a state file; the next
-  start or `phonespeaker --restore` cleans up leftovers.
+  start or `ham-sound-relay --restore` cleans up leftovers.
 - Debug helpers: `GET /pcm` (raw chunked PCM stream), `GET /api/status`, chunk-rate logging,
   `--headless` mode.
 
@@ -46,13 +46,13 @@ cargo build --release           # window build (default "gui" feature)
 cargo build --release --no-default-features   # headless-only build, no GTK needed
 cargo test
 
-./target/release/phonespeaker            # opens the GTK window
-./target/release/phonespeaker --headless # terminal mode, starts streaming immediately
+./target/release/ham-sound-relay            # opens the GTK window
+./target/release/ham-sound-relay --headless # terminal mode, starts streaming immediately
 ```
 
 ### Flatpak
 
-The manifest lives in `flatpak/io.github.joloham.PhoneSpeaker.yml`; `flatpak/cargo-sources.json`
+The manifest lives in `flatpak/io.github.joloham.HamSoundRelay.yml`; `flatpak/cargo-sources.json`
 pins and vendors all crates so the build works offline.
 
 ```sh
@@ -60,19 +60,19 @@ pins and vendors all crates so the build works offline.
 flatpak install --user flathub org.gnome.Platform//51 org.gnome.Sdk//51 \
     org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
 
-flatpak run org.flatpak.Builder --user --install --force-clean \
+flatpak run --cwd="$(pwd)" org.flatpak.Builder --user --install --force-clean \
     --repo=flatpak/.flatpak-builder/repo \
     --state-dir=flatpak/.flatpak-builder \
-    flatpak/build-dir flatpak/io.github.joloham.PhoneSpeaker.yml
+    flatpak/build-dir flatpak/io.github.joloham.HamSoundRelay.yml
 
 # optional: single-file bundle (app only; the runtime stays installed separately)
 mkdir -p dist
-flatpak build-bundle flatpak/.flatpak-builder/repo dist/phonespeaker.flatpak \
-    io.github.joloham.PhoneSpeaker
-flatpak install --user dist/phonespeaker.flatpak
+flatpak build-bundle flatpak/.flatpak-builder/repo dist/ham-sound-relay.flatpak \
+    io.github.joloham.HamSoundRelay
+flatpak install --user dist/ham-sound-relay.flatpak
 
-flatpak run io.github.joloham.PhoneSpeaker
-flatpak run --command=phonespeaker io.github.joloham.PhoneSpeaker --headless
+flatpak run io.github.joloham.HamSoundRelay
+flatpak run --command=ham-sound-relay io.github.joloham.HamSoundRelay --headless
 ```
 
 Note the argument order of `flatpak-builder` (`DIRECTORY MANIFEST`); keep the build directory
@@ -85,7 +85,7 @@ Permissions requested in the manifest: `--share=network` (LAN server), `--socket
 **Why the Flatpak portal permission?** PipeWire/WirePlumber marks sandboxed applications as
 restricted clients: loading a null sink and recording its monitor work over the sandboxed
 PulseAudio socket, but changing the default sink is denied ("Access denied"). The app therefore
-delegates only that single step (making `phonespeaker_sink` the default, and restoring the
+delegates only that single step (making `ham_sound_relay_sink` the default, and restoring the
 previous one) to the host with `flatpak-spawn --host pactl set-default-sink …`. This requires
 `pactl` on the host (`pulseaudio-utils`, part of a normal PipeWire/PulseAudio desktop install).
 Everything else — null-sink load/unload, capture, local playback — stays in-process. Without the
@@ -101,7 +101,7 @@ python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json
 
 ## Using it
 
-1. Start `phonespeaker`. The window shows the status and, under **Connect a phone…**, a QR code
+1. Start `ham-sound-relay`. The window shows the status and, under **Connect a phone…**, a QR code
    and the address (`http://<lan-ip>:<port>/`, default port 8765).
 2. On the phone (same Wi-Fi/LAN) scan the code or type the address, then tap
    **Tap to start audio**.
@@ -133,7 +133,7 @@ default output. The port can be changed in the Connect dialog or with `--port <P
 ## CLI
 
 ```
-phonespeaker [OPTIONS]
+ham-sound-relay [OPTIONS]
 
   --headless       Run without a window: print URL + QR, start streaming, log state changes
   --port <PORT>    HTTP/WebSocket port (default 8765, >= 1024; also --port=PORT)
@@ -142,22 +142,30 @@ phonespeaker [OPTIONS]
   -V, --version    Show version
 ```
 
-`RUST_LOG=phonespeaker=debug` (or `info`, `warn`) controls logging on stderr.
+`RUST_LOG=ham_sound_relay=debug` (or `info`, `warn`) controls logging on stderr.
 
 ## Configuration and files
 
 | What | Path |
 | --- | --- |
-| Settings (`channels`, `mode`, `port`) | `$XDG_CONFIG_HOME/phonespeaker/config.json` (usually `~/.config/phonespeaker/`) |
-| Crash-recovery state | `$XDG_CACHE_HOME/phonespeaker/state.json` (usually `~/.cache/phonespeaker/`) |
+| Settings (`channels`, `mode`, `port`) | `$XDG_CONFIG_HOME/ham-sound-relay/config.json` (usually `~/.config/ham-sound-relay/`) |
+| Crash-recovery state | `$XDG_CACHE_HOME/ham-sound-relay/state.json` (usually `~/.cache/ham-sound-relay/`) |
 
-Inside Flatpak the same paths resolve inside the app's sandboxed config/cache directories.
+Inside Flatpak the same paths resolve inside the app's sandboxed config/cache directories. The
+pre-rename app ID `io.github.joloham.PhoneSpeaker` is retired; to carry over its settings, copy
+`~/.var/app/io.github.joloham.PhoneSpeaker/config/phonespeaker/config.json` to
+`~/.var/app/io.github.joloham.HamSoundRelay/config/phonespeaker/config.json` (the app then
+migrates it to the new `ham-sound-relay` path automatically).
+
+More generally, settings and crash-recovery state from the pre-rename `phonespeaker` paths are
+read once and migrated to `ham-sound-relay` automatically; leftover `phonespeaker_sink` null-sink
+modules are also swept on start and `--restore`.
 
 ## HTTP endpoints
 
 | Path | Purpose |
 | --- | --- |
-| `/` , `/app.js`, `/worklet.js`, `/style.css` | Phone web page (embedded in the binary). |
+| `/` , `/app.js`, `/worklet.js`, `/style.css`, `/favicon.svg` | Phone web page (embedded in the binary). |
 | `/ws` | WebSocket: binary PCM frames + JSON text control frames. |
 | `/pcm` | Raw debug stream: chunked 48 kHz s16le PCM, mono or stereo matching the current setting. E.g. `curl -s http://<pc>:8765/pcm \| ffplay -f s16le -ar 48000 -ch_layout mono -`. |
 | `/api/status` | JSON snapshot: state, chunk rate, listeners, current mode, port, URL, last error. |
@@ -194,7 +202,7 @@ web/               Phone page: index.html, style.css, app.js, worklet.js (AudioW
 flatpak/           Manifest, desktop file, metainfo, icon, generated cargo-sources.json
 ```
 
-Audio path: apps → `phonespeaker_sink` (module-null-sink) → monitor source → capture thread →
+Audio path: apps → `ham_sound_relay_sink` (module-null-sink) → monitor source → capture thread →
 20 ms stereo chunks → optional downmix → optional tee (`pa_simple` playback to the previous
 default sink) → actor → broadcast to phones and `/pcm`. Each phone plays through an
 `AudioWorklet` ring buffer (4 s capacity) with a target prebuffer, gentle drift trimming and a
@@ -202,12 +210,12 @@ soft limiter.
 
 ## Troubleshooting
 
-- **Audio is stuck on "Phone Speaker" after a crash / power loss:** run
-  `phonespeaker --restore` (or `flatpak run --command=phonespeaker io.github.joloham.PhoneSpeaker --restore`).
+- **Audio is stuck on "Ham Sound Relay" after a crash / power loss:** run
+  `ham-sound-relay --restore` (or `flatpak run --command=ham-sound-relay io.github.joloham.HamSoundRelay --restore`).
   Starting the app again also performs the cleanup automatically.
 - **Phone can't connect:** make sure both devices are on the same network and the PC firewall
   allows TCP 8765. On a PC with ufw enabled (default deny incoming), run for example
-  `sudo ufw allow from 192.168.100.0/24 to any port 8765 proto tcp comment 'Phone Speaker'`
+  `sudo ufw allow from 192.168.100.0/24 to any port 8765 proto tcp comment 'Ham Sound Relay'`
   (adjust the subnet to your LAN, and the port if you changed it). Some networks have "client
   isolation" enabled, which blocks phone ↔ PC traffic; `--port` can move the server to another
   port. If the PC itself can open `http://<lan-ip>:8765/` but the phone cannot, the firewall or

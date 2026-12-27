@@ -1,8 +1,8 @@
-app-id: io.github.joloham.PhoneSpeaker
+app-id: io.github.joloham.HamSoundRelay
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
-command: phonespeaker
+command: ham-sound-relay
 
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -13,7 +13,7 @@ build-options:
   env:
     # flatpak-cargo-generator writes the vendored-source config and crates to
     # `cargo/` in the module's build dir, so point CARGO_HOME there.
-    - CARGO_HOME=/run/build/phonespeaker/cargo
+    - CARGO_HOME=/run/build/ham-sound-relay/cargo
 
 finish-args:
   # LAN access for the embedded HTTP / WebSocket server.
@@ -28,20 +28,20 @@ finish-args:
   # Only that one operation (set-default-sink / restore) is delegated to the host via
   # `flatpak-spawn --host pactl ...`; null-sink loading and capture stay in-process.
   - --talk-name=org.freedesktop.Flatpak
-  - --env=RUST_LOG=phonespeaker=info
+  - --env=RUST_LOG=ham_sound_relay=info
 
 modules:
-  - name: phonespeaker
+  - name: ham-sound-relay
     buildsystem: simple
     build-commands:
       - cargo build --release --offline --locked
-      - install -Dm755 target/release/phonespeaker /app/bin/phonespeaker
-      - install -Dm644 flatpak/io.github.joloham.PhoneSpeaker.desktop
-        /app/share/applications/io.github.joloham.PhoneSpeaker.desktop
-      - install -Dm644 flatpak/io.github.joloham.PhoneSpeaker.metainfo.xml
-        /app/share/metainfo/io.github.joloham.PhoneSpeaker.metainfo.xml
-      - install -Dm644 flatpak/icons/io.github.joloham.PhoneSpeaker.svg
-        /app/share/icons/hicolor/scalable/apps/io.github.joloham.PhoneSpeaker.svg
+      - install -Dm755 target/release/ham-sound-relay /app/bin/ham-sound-relay
+      - install -Dm644 flatpak/io.github.joloham.HamSoundRelay.desktop
+        /app/share/applications/io.github.joloham.HamSoundRelay.desktop
+      - install -Dm644 flatpak/io.github.joloham.HamSoundRelay.metainfo.xml
+        /app/share/metainfo/io.github.joloham.HamSoundRelay.metainfo.xml
+      - install -Dm644 flatpak/icons/io.github.joloham.HamSoundRelay.svg
+        /app/share/icons/hicolor/scalable/apps/io.github.joloham.HamSoundRelay.svg
     sources:
       - type: dir
         path: ..

@@ -16,10 +16,10 @@ use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 
 const USAGE: &str = "\
-Phone Speaker — use a phone (browser) as a speaker for this PC.
+Ham Sound Relay — use a phone (browser) as a speaker for this PC.
 
 USAGE:
-    phonespeaker [OPTIONS]
+    ham-sound-relay [OPTIONS]
 
 OPTIONS:
     --headless        Run without a window: print the URL + QR code and log state changes
@@ -29,12 +29,13 @@ OPTIONS:
     -V, --version     Show version
 
 The phone opens http://<lan-ip>:<port>/ in its browser and taps \"Tap to start audio\".
-Set RUST_LOG=phonespeaker=debug for more logging.";
+Set RUST_LOG=ham_sound_relay=debug for more logging.";
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("phonespeaker=info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("ham_sound_relay=info")),
         )
         .with_writer(std::io::stderr)
         .init();
@@ -61,7 +62,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             "--version" | "-V" => {
-                println!("phonespeaker {}", env!("CARGO_PKG_VERSION"));
+                println!("ham-sound-relay {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             other => {
@@ -81,7 +82,7 @@ fn main() -> Result<()> {
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_name("ps-rt")
+        .thread_name("hsr-rt")
         .build()?;
 
     if restore {
@@ -163,7 +164,7 @@ fn run_headless(rt: &tokio::runtime::Runtime, shared: &Arc<Shared>, handle: &Cor
     let s = rx.borrow_and_update().clone();
     match (&s.url, &s.last_error) {
         (Some(url), _) => {
-            println!("Phone Speaker is ready.\n");
+            println!("Ham Sound Relay is ready.\n");
             println!("Open on your phone (same Wi-Fi / LAN):\n  {url}\n");
             print!("{}", discovery::qr_ascii(url));
             println!("\n");
@@ -208,6 +209,6 @@ fn run_headless(rt: &tokio::runtime::Runtime, shared: &Arc<Shared>, handle: &Cor
     handle.send(Command::Shutdown(tx));
     match rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), done).await }) {
         Ok(Ok(())) => eprintln!("\nStopped; default audio output restored."),
-        _ => eprintln!("\nShutdown timed out; if audio is missing, run `phonespeaker --restore`."),
+        _ => eprintln!("\nShutdown timed out; if audio is missing, run `ham-sound-relay --restore`."),
     }
 }

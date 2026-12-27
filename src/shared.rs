@@ -40,6 +40,7 @@ impl RunState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_busy(&self) -> bool {
         matches!(self, RunState::Starting | RunState::Stopping)
     }
@@ -52,21 +53,6 @@ pub struct Listener {
     pub ip: String,
     pub buffer_ms: Option<u32>,
     pub underruns: Option<u32>,
-}
-
-impl Listener {
-    pub fn display(&self) -> String {
-        let mut s = format!("{} — {}", self.label, self.ip);
-        if let Some(ms) = self.buffer_ms {
-            s.push_str(&format!(" · buffer {ms} ms"));
-        }
-        if let Some(u) = self.underruns {
-            if u > 0 {
-                s.push_str(&format!(" · {u} underruns"));
-            }
-        }
-        s
-    }
 }
 
 #[derive(Clone, Debug)]

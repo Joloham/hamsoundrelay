@@ -1,5 +1,5 @@
 [package]
-name = "phonespeaker"
+name = "ham-sound-relay"
 version = "0.1.0"
 edition = "2024"
 description = "Use a phone (browser) as a speaker for a Linux PC over the LAN"

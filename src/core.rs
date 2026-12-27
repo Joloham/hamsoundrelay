@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+#[allow(dead_code)]
 pub enum Command {
     Start,
     Stop,

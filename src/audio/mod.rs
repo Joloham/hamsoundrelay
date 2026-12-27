@@ -103,7 +103,7 @@ pub fn audio_thread_main(mut rx: mpsc::UnboundedReceiver<AudioCmd>) {
 
                     let previous = c.default_sink()?;
                     let module_index =
-                        c.load_null_sink(pulse::NULL_SINK_NAME, pulse::NULL_SINK_DESCRIPTION)?;
+                        c.load_null_sink(pulse::NULL_SINK_NAME, pulse::SINK_DESCRIPTION)?;
                     rollback = Some(module_index);
 
                     let ok = c.set_default_sink(pulse::NULL_SINK_NAME)?;
@@ -218,7 +218,7 @@ fn stop_everything(
             if let Some(t) = target.as_deref() {
                 match c.restore_default(Some(t)) {
                     Ok(r) => {
-                        if r.as_deref() == Some(pulse::NULL_SINK_NAME) {
+                        if r.as_deref().is_some_and(pulse::is_our_sink) {
                             warning = Some("could not restore the default sink".into());
                         }
                         let _ = r;
@@ -243,13 +243,19 @@ fn stop_everything(
     Ok(StopInfo { warning })
 }
 
-/// Unload every `module-null-sink` whose argument names our sink. Returns how many were unloaded.
+/// Unload every `module-null-sink` whose argument names one of our sinks (current or legacy).
+/// Returns how many were unloaded.
 fn unload_ours(c: &pulse::PulseControl) -> Result<u32> {
     let modules = c.list_modules()?;
-    let needle = format!("sink_name={}", pulse::NULL_SINK_NAME);
+    let needles: Vec<String> = pulse::OUR_SINK_NAMES
+        .iter()
+        .map(|name| format!("sink_name={name}"))
+        .collect();
     let mut count = 0;
     for m in modules {
-        if m.name == "module-null-sink" && m.argument.contains(&needle) && c.unload_module(m.index)?
+        if m.name == "module-null-sink"
+            && needles.iter().any(|n| m.argument.contains(n))
+            && c.unload_module(m.index)?
         {
             count += 1;
         }
@@ -263,7 +269,7 @@ fn cleanup_stale(c: &pulse::PulseControl, state: Option<&RuntimeState>) -> Resul
     let mut notes: Vec<String> = Vec::new();
 
     let current = c.default_sink()?;
-    if current.as_deref() == Some(pulse::NULL_SINK_NAME) {
+    if current.as_deref().is_some_and(pulse::is_our_sink) {
         let prev = state.map(|s| s.previous_sink.as_str()).filter(|s| !s.is_empty());
         let target = c.replacement_sink(prev)?;
         if let Some(t) = target.as_deref() {
@@ -347,7 +353,7 @@ fn capture_loop(
         fragsize: FRAME_BYTES as u32,
     };
     let monitor = format!("{}.monitor", pulse::NULL_SINK_NAME);
-    let mut stream = Stream::new(&mut context, "Phone Speaker capture", &spec, None)
+    let mut stream = Stream::new(&mut context, "Ham Sound Relay capture", &spec, None)
         .ok_or_else(|| anyhow!("could not create capture stream"))?;
     stream
         .connect_record(Some(&monitor), Some(&attr), StreamFlagSet::ADJUST_LATENCY)
@@ -440,7 +446,7 @@ fn capture_loop(
                         pulse::APP_NAME,
                         Direction::Playback,
                         Some(sink),
-                        "Phone Speaker local playback",
+                        "Ham Sound Relay local playback",
                         &tee_spec,
                         None,
                         Some(&tee_attr),

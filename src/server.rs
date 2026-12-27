@@ -20,6 +20,8 @@ const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const WORKLET_JS: &str = include_str!("../web/worklet.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
+const FAVICON_SVG: &str =
+    include_str!("../flatpak/icons/io.github.joloham.HamSoundRelay.svg");
 
 pub async fn serve(
     listener: TcpListener,
@@ -39,6 +41,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/app.js", get(app_js))
         .route("/worklet.js", get(worklet_js))
         .route("/style.css", get(style_css))
+        .route("/favicon.svg", get(favicon_svg))
         .route("/ws", get(ws_handler))
         .route("/pcm", get(pcm_handler))
         .route("/api/status", get(status_handler))
@@ -59,6 +62,16 @@ async fn worklet_js() -> impl IntoResponse {
 
 async fn style_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], STYLE_CSS)
+}
+
+async fn favicon_svg() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        FAVICON_SVG,
+    )
 }
 
 async fn status_handler(State(shared): State<Arc<Shared>>) -> impl IntoResponse {

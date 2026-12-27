@@ -53,6 +53,7 @@ function refreshLabels() {
   const b = $('mute');
   b.textContent = state.cfg.muted ? 'Muted' : 'Mute';
   b.classList.toggle('active', state.cfg.muted);
+  b.setAttribute('aria-pressed', state.cfg.muted ? 'true' : 'false');
 }
 
 function gainLinear() {
@@ -366,6 +367,7 @@ async function start() {
   if (state.started) return;
   state.started = true;
   $('startBtn').disabled = true;
+  $('startBtn').textContent = 'Starting…';
   try {
     let ctx;
     try {
@@ -419,6 +421,7 @@ async function start() {
     state.started = false;
     state.player = null;
     $('startBtn').disabled = false;
+    $('startBtn').textContent = 'Tap to start audio';
     alert('Could not start audio: ' + (err && err.message ? err.message : err));
   }
 }

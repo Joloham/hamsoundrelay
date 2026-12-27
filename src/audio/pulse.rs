@@ -14,10 +14,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-pub const APP_NAME: &str = "phonespeaker";
-pub const NULL_SINK_NAME: &str = "phonespeaker_sink";
-pub const NULL_SINK_DESCRIPTION: &str = "Phone Speaker";
+pub const APP_NAME: &str = "ham-sound-relay";
+pub const NULL_SINK_NAME: &str = "ham_sound_relay_sink";
+/// Old internal sink name; still swept on start/`--restore` so a crash during an upgrade can't
+/// strand the virtual output.
+pub const LEGACY_NULL_SINK_NAME: &str = "phonespeaker_sink";
+pub const SINK_DESCRIPTION: &str = "Ham Sound Relay";
 const NULL_SINK_MODULE: &str = "module-null-sink";
+
+/// All virtual sink names this app has ever created.
+pub const OUR_SINK_NAMES: &[&str] = &[NULL_SINK_NAME, LEGACY_NULL_SINK_NAME];
+
+pub fn is_our_sink(name: &str) -> bool {
+    OUR_SINK_NAMES.contains(&name)
+}
 
 #[allow(dead_code)]
 fn inside_flatpak() -> bool {
@@ -183,8 +193,9 @@ impl PulseControl {
     /// Load `module-null-sink`; returns the module index.
     pub fn load_null_sink(&self, sink_name: &str, description: &str) -> Result<u32> {
         tracing::debug!("pulse: loading null sink {sink_name}");
-        let args =
-            format!("sink_name={sink_name} sink_properties=device.description={description}");
+        let args = format!(
+            "sink_name={sink_name} sink_properties='device.description=\"{description}\"'"
+        );
         let out: Rc<Cell<u32>> = Rc::new(Cell::new(u32::MAX));
         self.mainloop.borrow_mut().lock();
         let op = {
@@ -256,20 +267,20 @@ impl PulseControl {
         let sinks = self.list_sinks()?;
         let exists = |name: &str| sinks.iter().any(|s| s.name == name);
         if let Some(prev) = remembered {
-            if prev != NULL_SINK_NAME && exists(prev) {
+            if !is_our_sink(prev) && exists(prev) {
                 return Ok(Some(prev.to_string()));
             }
         }
         Ok(sinks
             .iter()
-            .find(|s| s.name != NULL_SINK_NAME && !s.name.starts_with("auto_null"))
+            .find(|s| !is_our_sink(&s.name) && !s.name.starts_with("auto_null"))
             .map(|s| s.name.clone()))
     }
 
     /// If the current default sink is ours, switch it to `target`.
     pub fn restore_default(&self, target: Option<&str>) -> Result<Option<String>> {
         let current = self.default_sink()?;
-        if current.as_deref() != Some(NULL_SINK_NAME) {
+        if !current.as_deref().is_some_and(is_our_sink) {
             return Ok(current);
         }
         match target {

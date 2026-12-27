@@ -28,6 +28,7 @@ impl Channels {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Channels::Mono => "Mono",
@@ -43,6 +44,7 @@ pub enum OutputMode {
     /// Phone + the previous default sink (PC speakers / headset).
     Both,
     /// Only the phone; PC speakers stay silent.
+    #[serde(alias = "phone_only")]
     PhoneOnly,
 }
 
@@ -54,6 +56,7 @@ impl OutputMode {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             OutputMode::Both => "Phone + PC speakers",
@@ -77,37 +80,56 @@ impl Default for Settings {
     }
 }
 
+const APP_DIR: &str = "ham-sound-relay";
+/// Pre-rename config/cache directory, checked once so existing settings carry over.
+const LEGACY_APP_DIR: &str = "phonespeaker";
+
 fn home() -> PathBuf {
     env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
+    env::var_os(var).map(PathBuf::from).unwrap_or_else(|| home().join(fallback))
+}
+
 fn config_dir() -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"))
-        .join("phonespeaker")
+    xdg_dir("XDG_CONFIG_HOME", ".config").join(APP_DIR)
+}
+
+fn legacy_config_dir() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", ".config").join(LEGACY_APP_DIR)
 }
 
 fn cache_dir() -> PathBuf {
-    env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".cache"))
-        .join("phonespeaker")
+    xdg_dir("XDG_CACHE_HOME", ".cache").join(APP_DIR)
+}
+
+fn legacy_cache_dir() -> PathBuf {
+    xdg_dir("XDG_CACHE_HOME", ".cache").join(LEGACY_APP_DIR)
+}
+
+fn read_settings(path: &std::path::Path) -> Option<Settings> {
+    fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Settings>(&s).ok())
 }
 
 impl Settings {
     pub fn load() -> Settings {
-        let path = config_dir().join("config.json");
-        match fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Settings>(&s).ok()) {
-            Some(mut s) => {
-                // Sanity-bound the port.
-                if s.port < 1024 {
-                    s.port = Settings::default().port;
-                }
-                s
-            }
-            None => Settings::default(),
+        let (mut s, from_legacy) = match read_settings(&config_dir().join("config.json")) {
+            Some(s) => (s, false),
+            None => match read_settings(&legacy_config_dir().join("config.json")) {
+                Some(s) => (s, true),
+                None => (Settings::default(), false),
+            },
+        };
+        // Sanity-bound the port.
+        if s.port < 1024 {
+            s.port = Settings::default().port;
         }
+        if from_legacy {
+            // Migrate: write the settings to the new location.
+            let _ = s.save();
+        }
+        s
     }
 
     pub fn save(&self) -> Result<()> {
@@ -132,9 +154,15 @@ fn state_path() -> PathBuf {
     cache_dir().join("state.json")
 }
 
+fn legacy_state_path() -> PathBuf {
+    legacy_cache_dir().join("state.json")
+}
+
 impl RuntimeState {
     pub fn load() -> Option<RuntimeState> {
-        let raw = fs::read_to_string(state_path()).ok()?;
+        let raw = fs::read_to_string(state_path())
+            .or_else(|_| fs::read_to_string(legacy_state_path()))
+            .ok()?;
         serde_json::from_str(&raw).ok()
     }
 
@@ -143,10 +171,13 @@ impl RuntimeState {
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         fs::write(state_path(), serde_json::to_string_pretty(self)?)
             .with_context(|| format!("writing {}", state_path().display()))?;
+        // The new state supersedes any pre-rename file.
+        let _ = fs::remove_file(legacy_state_path());
         Ok(())
     }
 
     pub fn clear() {
         let _ = fs::remove_file(state_path());
+        let _ = fs::remove_file(legacy_state_path());
     }
 }
