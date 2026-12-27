@@ -7,6 +7,12 @@ your local network, and restores your previous audio output when you stop.
 
 Built with the help of an LLM.
 
+![Ham Sound Relay main window](README_Images/main.png)
+
+![Connect dialog with QR code](README_Images/qr.png)
+
+![Phone web page](README_Images/web.jpg)
+
 ## Features
 
 - Send all PC audio to a phone browser; use **Phone + PC speakers** or **Phone only**.
