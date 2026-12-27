@@ -255,10 +255,16 @@ fn build_window(
     note.set_margin_end(4);
     content.append(&note);
 
+    // Keep the preference cards readable when the window is tiled or maximized.
+    let clamp = adw::Clamp::builder()
+        .maximum_size(560)
+        .tightening_threshold(420)
+        .child(&content)
+        .build();
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(&content)
+        .child(&clamp)
         .build();
     toolbar.set_content(Some(&scroller));
     window.set_content(Some(&toolbar));
@@ -622,8 +628,11 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     }
     body.append(&done_btn);
 
+    // Let the dialog size to its content while still scrolling on short screens.
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(680)
         .child(&body)
         .build();
     dialog.set_child(Some(&scroller));
