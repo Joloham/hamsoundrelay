@@ -3,14 +3,15 @@
 use crate::shared::{RunState, Shared, FRAME_MS, SAMPLE_RATE};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, header};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -45,7 +46,112 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/ws", get(ws_handler))
         .route("/pcm", get(pcm_handler))
         .route("/api/status", get(status_handler))
+        .layer(middleware::from_fn(guard_request))
         .with_state(shared)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Authority {
+    /// Canonical host: an IP literal (IPv6 without brackets) or `localhost`.
+    host: String,
+    port: u16,
+}
+
+fn parse_port(s: &str) -> Option<u16> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = s.parse::<u16>().ok()?;
+    (port != 0).then_some(port)
+}
+
+fn normalize_host(host: &str) -> Option<String> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some("localhost".into());
+    }
+    host.parse::<Ipv4Addr>().ok().map(|ip| ip.to_string())
+}
+
+/// Parse an authority (`host[:port]` or `[ipv6][:port]`). Only IP literals and
+/// `localhost` are accepted; anything else could be a DNS-rebinding hostname.
+fn parse_authority(raw: &str, default_port: u16) -> Option<Authority> {
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'@' | b'/' | b'?' | b'#' | b',' | b'\\'))
+    {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = raw.strip_prefix('[') {
+        let (inside, after) = rest.split_once(']')?;
+        let ip = inside.parse::<Ipv6Addr>().ok()?;
+        let port = if after.is_empty() {
+            default_port
+        } else {
+            parse_port(after.strip_prefix(':')?)?
+        };
+        (ip.to_string(), port)
+    } else {
+        let mut parts = raw.split(':');
+        let host = normalize_host(parts.next()?)?;
+        let port = match (parts.next(), parts.next()) {
+            (None, _) => default_port,
+            (Some(p), None) => parse_port(p)?,
+            _ => return None,
+        };
+        (host, port)
+    };
+    Some(Authority { host, port })
+}
+
+fn parse_host_header(headers: &HeaderMap) -> Option<Authority> {
+    let mut values = headers.get_all(header::HOST).iter();
+    let raw = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    parse_authority(raw, 80)
+}
+
+fn parse_origin(raw: &str) -> Option<Authority> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        return None;
+    };
+    parse_authority(rest, default_port)
+}
+
+/// Missing `Origin` is allowed for non-browser clients; when present it must
+/// match the request's `Host` (host and port), otherwise a cross-origin page
+/// could open the WebSocket and listen to PC audio.
+fn origin_allowed(headers: &HeaderMap, host: &Authority) -> bool {
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    match values.next() {
+        None => true,
+        Some(value) => {
+            if values.next().is_some() {
+                return false;
+            }
+            let Ok(raw) = value.to_str() else {
+                return false;
+            };
+            parse_origin(raw).is_some_and(|origin| origin == *host)
+        }
+    }
+}
+
+async fn guard_request(req: Request, next: Next) -> Response {
+    let Some(host) = parse_host_header(req.headers()) else {
+        return (StatusCode::BAD_REQUEST, "invalid Host header").into_response();
+    };
+    if req.uri().path() == "/ws" && !origin_allowed(req.headers(), &host) {
+        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
+    }
+    next.run(req).await
 }
 
 async fn index() -> impl IntoResponse {
@@ -250,6 +356,132 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn headers(pairs: &[(header::HeaderName, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (name, value) in pairs {
+            h.append(name.clone(), value.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn host_header_accepts_ip_literals_and_localhost() {
+        let ok = |v: &str| parse_authority(v, 80);
+        assert_eq!(
+            ok("192.168.1.20:8765"),
+            Some(Authority { host: "192.168.1.20".into(), port: 8765 })
+        );
+        assert_eq!(
+            ok("[::1]:8765"),
+            Some(Authority { host: "::1".into(), port: 8765 })
+        );
+        assert_eq!(
+            ok("[2001:db8::1]"),
+            Some(Authority { host: "2001:db8::1".into(), port: 80 })
+        );
+        assert_eq!(
+            ok("LOCALHOST:8765"),
+            Some(Authority { host: "localhost".into(), port: 8765 })
+        );
+        assert_eq!(
+            ok("127.0.0.1"),
+            Some(Authority { host: "127.0.0.1".into(), port: 80 })
+        );
+
+        for bad in [
+            "",
+            "evil.example",
+            "evil.example:8765",
+            "localhost.evil.example",
+            "192.168.1.20:0",
+            "192.168.1.20:99999",
+            "192.168.1.20:abc",
+            "user@192.168.1.20",
+            "192.168.1.20/path",
+            "[::1",
+            "[not-v6]:8765",
+            "::1",
+            "192.168.1.20:1:2",
+        ] {
+            assert_eq!(ok(bad), None, "should reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn host_header_requires_exactly_one_valid_value() {
+        let single = headers(&[(header::HOST, "127.0.0.1:8765")]);
+        assert_eq!(
+            parse_host_header(&single),
+            Some(Authority { host: "127.0.0.1".into(), port: 8765 })
+        );
+
+        let missing = HeaderMap::new();
+        assert_eq!(parse_host_header(&missing), None);
+
+        let duplicate =
+            headers(&[(header::HOST, "127.0.0.1:8765"), (header::HOST, "127.0.0.1:8765")]);
+        assert_eq!(parse_host_header(&duplicate), None);
+    }
+
+    #[test]
+    fn origin_matches_host_authority() {
+        let host = parse_authority("192.168.1.20:8765", 80).unwrap();
+        assert!(origin_allowed(&HeaderMap::new(), &host));
+        assert!(origin_allowed(
+            &headers(&[(header::ORIGIN, "http://192.168.1.20:8765")]),
+            &host
+        ));
+        assert!(origin_allowed(
+            &headers(&[(header::ORIGIN, "HTTP://192.168.1.20:8765")]),
+            &host
+        ));
+        assert!(!origin_allowed(
+            &headers(&[(header::ORIGIN, "http://192.168.1.20:9999")]),
+            &host
+        ));
+        assert!(!origin_allowed(
+            &headers(&[(header::ORIGIN, "http://192.168.1.99:8765")]),
+            &host
+        ));
+        assert!(!origin_allowed(
+            &headers(&[(header::ORIGIN, "http://evil.example:8765")]),
+            &host
+        ));
+        assert!(!origin_allowed(
+            &headers(&[(header::ORIGIN, "null")]),
+            &host
+        ));
+        assert!(!origin_allowed(
+            &headers(&[(header::ORIGIN, "http://192.168.1.20:8765/path")]),
+            &host
+        ));
+
+        let duplicate = headers(&[
+            (header::ORIGIN, "http://192.168.1.20:8765"),
+            (header::ORIGIN, "http://192.168.1.20:8765"),
+        ]);
+        assert!(!origin_allowed(&duplicate, &host));
+    }
+
+    #[test]
+    fn origin_ipv6_and_default_ports_match() {
+        let host = parse_authority("[::1]:8765", 80).unwrap();
+        assert!(origin_allowed(
+            &headers(&[(header::ORIGIN, "http://[0:0:0:0:0:0:0:1]:8765")]),
+            &host
+        ));
+
+        let host80 = parse_authority("localhost", 80).unwrap();
+        assert!(origin_allowed(
+            &headers(&[(header::ORIGIN, "http://localhost")]),
+            &host80
+        ));
+        assert!(!origin_allowed(
+            &headers(&[(header::ORIGIN, "https://localhost")]),
+            &host80
+        ));
+    }
 
     #[test]
     fn client_labels() {
