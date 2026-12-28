@@ -24,15 +24,8 @@ Built with the help of an LLM.
 
 ## Requirements
 
-- Linux with PipeWire or PulseAudio.
-- Native build: Rust 1.85+, GTK 4, libadwaita 1.4+, libpulse, and a C compiler.
-- Flatpak: the `org.gnome.Platform//51` runtime, available from Flathub.
-
-On Arch/CachyOS:
-
-```sh
-sudo pacman -S base-devel pkgconf gtk4 libadwaita libpulse flatpak flatpak-builder
-```
+- Linux (x86_64) with Flatpak and PipeWire or PulseAudio.
+- The `org.gnome.Platform//51` runtime, available from Flathub.
 
 ## Install (Flatpak bundle)
 
@@ -56,33 +49,21 @@ Uninstall with:
 flatpak uninstall --user io.github.joloham.HamSoundRelay
 ```
 
-## Build from source
-
-### Native
-
-```sh
-cargo build --release
-cargo test
-
-./target/release/ham-sound-relay              # GTK window
-./target/release/ham-sound-relay --headless   # terminal mode
-```
-
-For a headless-only build without GTK:
-
-```sh
-cargo build --release --no-default-features
-```
-
-### Flatpak
+## Build the Flatpak
 
 The manifest is `flatpak/io.github.joloham.HamSoundRelay.yml`; `flatpak/cargo-sources.json`
 pins all Rust crates so the build works offline.
 
+One-time setup:
+
 ```sh
 flatpak install --user flathub org.gnome.Platform//51 org.gnome.Sdk//51 \
     org.freedesktop.Sdk.Extension.rust-stable//26.08 org.flatpak.Builder
+```
 
+Build and install:
+
+```sh
 flatpak run --cwd="$(pwd)" org.flatpak.Builder --user --install --force-clean \
     --repo=flatpak/.flatpak-builder/repo \
     --state-dir=flatpak/.flatpak-builder \
@@ -115,7 +96,7 @@ python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json
 `--talk-name=org.freedesktop.Flatpak`. Inside the Flatpak sandbox, PipeWire only allows changing
 the default sink from the host, so the app calls `flatpak-spawn --host pactl set-default-sink`
 for that one step (and to restore it). This needs `pactl` on the host, normally included with
-PipeWire/PulseAudio. Everything else stays in-process. The native build is unaffected.
+PipeWire/PulseAudio. Everything else stays in-process.
 
 ## Usage
 
@@ -128,7 +109,8 @@ PipeWire/PulseAudio. Everything else stays in-process. The native build is unaff
 4. Adjust gain, mute, buffer, output mode, and channel layout from the phone page or PC window.
 
 Closing the window (or Ctrl-C in headless mode) stops streaming and restores your previous
-default output. Change the port in the Connect dialog or with `--port`.
+default output. Change the port in the Connect dialog or with `--port`. Open the app via the LAN
+IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
 
 **Phone page notes:**
 
@@ -152,7 +134,15 @@ ham-sound-relay [OPTIONS]
 
 Set `RUST_LOG=ham_sound_relay=debug` for more logging on stderr.
 
-Debug endpoints: `/pcm` streams raw chunked PCM; `/api/status` returns a JSON status snapshot.
+Debug endpoints (`/pcm` raw chunked PCM, `/api/status` JSON status) are disabled by default.
+Enable them with `HAM_SOUND_RELAY_DEBUG_HTTP=1`, e.g.:
+
+```sh
+flatpak run --env=HAM_SOUND_RELAY_DEBUG_HTTP=1 io.github.joloham.HamSoundRelay
+# or for the headless command:
+flatpak run --env=HAM_SOUND_RELAY_DEBUG_HTTP=1 --command=ham-sound-relay \
+    io.github.joloham.HamSoundRelay --headless
+```
 
 ## Settings and recovery
 
@@ -183,8 +173,8 @@ migrated automatically where present.
 - One layout at a time (mono or stereo, 48 kHz); the phone resamples if needed.
 - No native phone app and no Opus/WebRTC transport yet.
 - Inside Flatpak, making the virtual output the default needs `pactl` on the host and the
-  `org.freedesktop.Flatpak` permission; without them, use the native build.
+  `org.freedesktop.Flatpak` permission.
 
 ## License
 
-MIT
+[MIT](LICENSE)
