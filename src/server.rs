@@ -4,7 +4,7 @@ use crate::shared::{RunState, Shared, FRAME_MS, MAX_LISTENERS, SAMPLE_RATE};
 use axum::body::Body;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
@@ -32,6 +32,8 @@ const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 1024;
 const MAX_REPORTED_BUFFER_MS: u32 = 10_000;
 const MAX_REPORTED_UNDERRUNS: u32 = 1_000_000;
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ws: wss:; worker-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), usb=()";
 
 #[derive(Deserialize)]
 struct ClientStatus {
@@ -173,14 +175,36 @@ fn origin_allowed(headers: &HeaderMap, host: &Authority) -> bool {
     }
 }
 
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
+    );
+}
+
 async fn guard_request(req: Request, next: Next) -> Response {
-    let Some(host) = parse_host_header(req.headers()) else {
-        return (StatusCode::BAD_REQUEST, "invalid Host header").into_response();
+    let mut resp = if let Some(host) = parse_host_header(req.headers()) {
+        if req.uri().path() == "/ws" && !origin_allowed(req.headers(), &host) {
+            (StatusCode::FORBIDDEN, "origin not allowed").into_response()
+        } else {
+            next.run(req).await
+        }
+    } else {
+        (StatusCode::BAD_REQUEST, "invalid Host header").into_response()
     };
-    if req.uri().path() == "/ws" && !origin_allowed(req.headers(), &host) {
-        return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
-    }
-    next.run(req).await
+    // Added after the handler so error/rejection responses carry them too.
+    apply_security_headers(resp.headers_mut());
+    resp
 }
 
 async fn index() -> impl IntoResponse {
@@ -530,6 +554,23 @@ mod tests {
             &headers(&[(header::ORIGIN, "https://localhost")]),
             &host80
         ));
+    }
+
+    #[test]
+    fn security_headers_are_applied() {
+        let mut h = HeaderMap::new();
+        apply_security_headers(&mut h);
+        assert_eq!(
+            h.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap(),
+            CONTENT_SECURITY_POLICY
+        );
+        assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert_eq!(h.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
+        assert_eq!(h.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+        assert_eq!(
+            h.get("permissions-policy").unwrap().to_str().unwrap(),
+            PERMISSIONS_POLICY
+        );
     }
 
     #[test]
