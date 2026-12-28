@@ -1,8 +1,8 @@
 //! HTTP + WebSocket server: embedded phone page, PCM fan-out, debug endpoints.
 
-use crate::shared::{RunState, Shared, FRAME_MS, SAMPLE_RATE};
+use crate::shared::{RunState, Shared, FRAME_MS, MAX_LISTENERS, SAMPLE_RATE};
 use axum::body::Body;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -11,6 +11,7 @@ use axum::routing::get;
 use axum::Router;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +24,34 @@ const WORKLET_JS: &str = include_str!("../web/worklet.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 const FAVICON_SVG: &str =
     include_str!("../flatpak/icons/io.github.joloham.HamSoundRelay.svg");
+
+/// Phone status messages are tiny JSON text; keep the inbound WebSocket budget
+/// far below tungstenite's 64 MiB / 16 MiB defaults. Outgoing audio frames are
+/// ~3.8 KiB and unaffected by these read-side limits.
+const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024;
+const MAX_WS_FRAME_BYTES: usize = 1024;
+const MAX_REPORTED_BUFFER_MS: u32 = 10_000;
+const MAX_REPORTED_UNDERRUNS: u32 = 1_000_000;
+
+#[derive(Deserialize)]
+struct ClientStatus {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "bufferMs", default)]
+    buffer_ms: u64,
+    #[serde(default)]
+    underruns: u64,
+}
+
+fn parse_status_update(txt: &str) -> Option<(u32, u32)> {
+    let msg: ClientStatus = serde_json::from_str(txt).ok()?;
+    if msg.kind != "status" {
+        return None;
+    }
+    let buffer_ms = msg.buffer_ms.min(MAX_REPORTED_BUFFER_MS as u64) as u32;
+    let underruns = msg.underruns.min(MAX_REPORTED_UNDERRUNS as u64) as u32;
+    Some((buffer_ms, underruns))
+}
 
 pub async fn serve(
     listener: TcpListener,
@@ -232,13 +261,18 @@ async fn ws_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(shared): State<Arc<Shared>>,
 ) -> Response {
+    if shared.listener_count() >= MAX_LISTENERS {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many listeners").into_response();
+    }
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let label = describe_client(ua);
     let ip = addr.ip().to_string();
-    ws.on_upgrade(move |socket| handle_socket(socket, shared, label, ip))
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, shared, label, ip))
 }
 
 /// "Android · Chrome", "iPhone · Safari", ... from a User-Agent string.
@@ -279,9 +313,30 @@ pub fn describe_client(ua: &str) -> String {
     }
 }
 
+struct ListenerGuard {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        self.shared.remove_listener(self.id);
+    }
+}
+
 async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip: String) {
     let (mut sender, mut receiver) = socket.split();
-    let id = shared.add_listener(label, ip);
+    let Some(id) = shared.try_add_listener(label, ip) else {
+        let _ = sender
+            .send(Message::Close(Some(CloseFrame {
+                code: 1013,
+                reason: "too many listeners".into(),
+            })))
+            .await;
+        return;
+    };
+    // Removes the listener on every exit path, including cancellation/panics.
+    let _guard = ListenerGuard { shared: shared.clone(), id };
     let mut audio_rx = shared.audio_tx.subscribe();
     let mut ctrl_rx = shared.ctrl_tx.subscribe();
 
@@ -298,7 +353,6 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip
         .to_string()
     };
     if sender.send(Message::Text(hello.into())).await.is_err() {
-        shared.remove_listener(id);
         return;
     }
 
@@ -331,12 +385,8 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip
             },
             m = receiver.next() => match m {
                 Some(Ok(Message::Text(txt))) => {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
-                        if v.get("type").and_then(|t| t.as_str()) == Some("status") {
-                            let buffer_ms = v.get("bufferMs").and_then(|x| x.as_u64()).unwrap_or(0).min(u32::MAX as u64) as u32;
-                            let underruns = v.get("underruns").and_then(|x| x.as_u64()).unwrap_or(0).min(u32::MAX as u64) as u32;
-                            shared.update_listener(id, buffer_ms, underruns);
-                        }
+                    if let Some((buffer_ms, underruns)) = parse_status_update(&txt) {
+                        shared.update_listener(id, buffer_ms, underruns);
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,
@@ -350,7 +400,6 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip
             }
         }
     }
-    shared.remove_listener(id);
 }
 
 #[cfg(test)]
@@ -481,6 +530,23 @@ mod tests {
             &headers(&[(header::ORIGIN, "https://localhost")]),
             &host80
         ));
+    }
+
+    #[test]
+    fn status_updates_are_bounded() {
+        assert_eq!(
+            parse_status_update(r#"{"type":"status","bufferMs":73,"underruns":2}"#),
+            Some((73, 2))
+        );
+        assert_eq!(
+            parse_status_update(r#"{"type":"status","bufferMs":4294967295,"underruns":4294967295}"#),
+            Some((MAX_REPORTED_BUFFER_MS, MAX_REPORTED_UNDERRUNS))
+        );
+        assert_eq!(parse_status_update(r#"{"type":"status","bufferMs":-1}"#), None);
+        assert_eq!(parse_status_update(r#"{"type":"status","underruns":"x"}"#), None);
+        assert_eq!(parse_status_update(r#"{"type":"status"}"#), Some((0, 0)));
+        assert_eq!(parse_status_update(r#"{"type":"hello","bufferMs":10}"#), None);
+        assert_eq!(parse_status_update("not json"), None);
     }
 
     #[test]

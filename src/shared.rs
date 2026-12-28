@@ -19,6 +19,8 @@ pub struct Chunk {
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const FRAME_MS: u32 = 20;
 pub const CHUNK_FRAMES: u32 = SAMPLE_RATE / 1000 * FRAME_MS; // 960
+/// Maximum number of simultaneous phones / WebSocket listeners.
+pub const MAX_LISTENERS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunState {
@@ -135,14 +137,22 @@ impl Shared {
         self.snapshot.read().unwrap().channels
     }
 
-    pub fn add_listener(&self, label: String, ip: String) -> u64 {
+    pub fn listener_count(&self) -> usize {
+        self.listeners.lock().unwrap().len()
+    }
+
+    /// Add a listener unless the cap is already reached.
+    pub fn try_add_listener(&self, label: String, ip: String) -> Option<u64> {
         let id = self.next_listener.fetch_add(1, Ordering::Relaxed);
-        self.listeners
-            .lock()
-            .unwrap()
-            .insert(id, Listener { id, label, ip, buffer_ms: None, underruns: None });
+        {
+            let mut map = self.listeners.lock().unwrap();
+            if map.len() >= MAX_LISTENERS {
+                return None;
+            }
+            map.insert(id, Listener { id, label, ip, buffer_ms: None, underruns: None });
+        }
         self.publish(|_| {});
-        id
+        Some(id)
     }
 
     pub fn update_listener(&self, id: u64, buffer_ms: u32, underruns: u32) {
@@ -174,4 +184,33 @@ impl Shared {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Settings;
+
+    #[test]
+    fn listener_cap_is_enforced_and_slots_are_reusable() {
+        let shared = Shared::new(&Settings::default());
+        let mut ids = Vec::new();
+        for i in 0..MAX_LISTENERS {
+            ids.push(
+                shared
+                    .try_add_listener(format!("phone {i}"), "127.0.0.1".into())
+                    .expect("under cap"),
+            );
+        }
+        assert_eq!(shared.listener_count(), MAX_LISTENERS);
+        assert_eq!(shared.snapshot().listeners.len(), MAX_LISTENERS);
+
+        assert!(shared.try_add_listener("overflow".into(), "127.0.0.1".into()).is_none());
+        assert_eq!(shared.listener_count(), MAX_LISTENERS);
+
+        shared.remove_listener(ids.remove(0));
+        assert_eq!(shared.listener_count(), MAX_LISTENERS - 1);
+        assert!(shared.try_add_listener("replacement".into(), "127.0.0.1".into()).is_some());
+        assert_eq!(shared.listener_count(), MAX_LISTENERS);
+    }
 }
