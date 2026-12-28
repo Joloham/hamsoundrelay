@@ -118,8 +118,9 @@ IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
 - Audio starts only after the first tap, because mobile browsers block autoplay.
 - The page uses plain HTTP, so screen wake lock isn’t available. Keep the tab in the foreground
   while listening; screen-off may pause audio in some browsers.
-- `AudioWorklet` requires HTTPS, so over plain HTTP the phone uses a ScriptProcessor fallback
-  with the same buffering, gain, limiter, and drift handling.
+- `AudioWorklet` is only exposed in secure contexts (`https://` or `localhost`). Most phones
+  opening the normal `http://<lan-ip>` address therefore use the ScriptProcessor fallback,
+  which provides the same buffering, gain, limiter, and drift handling.
 - The buffer slider sets the base target. After an underrun the page temporarily raises the
   active target (shown as `using X ms`) and lowers it again after a stable period.
 
