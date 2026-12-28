@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use axum::Router;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -60,6 +61,13 @@ pub async fn serve(
     shared: Arc<Shared>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
+    // Audio travels in many small, latency-sensitive WebSocket writes. Disable
+    // Nagle so a pending ACK cannot hold the next frame back.
+    let listener = listener.tap_io(|stream| {
+        if let Err(e) = stream.set_nodelay(true) {
+            tracing::warn!("could not set TCP_NODELAY on accepted socket: {e}");
+        }
+    });
     let debug_http = matches!(std::env::var("HAM_SOUND_RELAY_DEBUG_HTTP").as_deref(), Ok("1"));
     let app = router(shared, debug_http);
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
