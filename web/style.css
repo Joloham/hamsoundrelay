@@ -222,6 +222,12 @@ header {
 .row span:last-child { font-variant-numeric: tabular-nums; }
 .row .value { color: var(--text); font-weight: 600; }
 
+.metric-note {
+  margin: -4px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
 .meter {
   position: relative;
   height: 12px;

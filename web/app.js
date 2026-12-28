@@ -58,6 +58,9 @@ function updateStreamInfo() {
   $('streamText').textContent = `${state.channels === 2 ? 'Stereo' : 'Mono'} · 48 kHz`;
 }
 
+// Browser-reported audio output plus the player's processing block. This is not
+// end-to-end PC-to-phone latency: PC capture, network, and hardware buffering
+// are excluded.
 function updateLatencyInfo() {
   if (!state.ctx) return;
   const base = state.ctx.baseLatency || 0;

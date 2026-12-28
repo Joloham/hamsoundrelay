@@ -121,6 +121,9 @@ IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
 - `AudioWorklet` is only exposed in secure contexts (`https://` or `localhost`). Most phones
   opening the normal `http://<lan-ip>` address therefore use the ScriptProcessor fallback,
   which provides the same buffering, gain, limiter, and drift handling.
+- The “Phone output (est.)” value is the phone browser’s estimated audio output plus processing
+  block. It is not full PC-to-phone latency; PC capture, network/Wi-Fi delay, and hardware
+  buffering are excluded.
 - The buffer slider sets the base target. After an underrun the page temporarily raises the
   active target (shown as `using X ms`) and lowers it again after a stable period.
 
