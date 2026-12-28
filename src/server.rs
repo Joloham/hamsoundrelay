@@ -60,24 +60,28 @@ pub async fn serve(
     shared: Arc<Shared>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
-    let app = router(shared);
+    let debug_http = matches!(std::env::var("HAM_SOUND_RELAY_DEBUG_HTTP").as_deref(), Ok("1"));
+    let app = router(shared, debug_http);
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
     if let Err(e) = axum::serve(listener, service).with_graceful_shutdown(shutdown).await {
         tracing::error!("http server error: {e}");
     }
 }
 
-fn router(shared: Arc<Shared>) -> Router {
-    Router::new()
+fn router(shared: Arc<Shared>, debug_http: bool) -> Router {
+    let mut app = Router::new()
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/worklet.js", get(worklet_js))
         .route("/style.css", get(style_css))
         .route("/favicon.svg", get(favicon_svg))
-        .route("/ws", get(ws_handler))
-        .route("/pcm", get(pcm_handler))
-        .route("/api/status", get(status_handler))
-        .layer(middleware::from_fn(guard_request))
+        .route("/ws", get(ws_handler));
+    if debug_http {
+        app = app
+            .route("/pcm", get(pcm_handler))
+            .route("/api/status", get(status_handler));
+    }
+    app.layer(middleware::from_fn(guard_request))
         .with_state(shared)
 }
 
@@ -235,24 +239,27 @@ async fn favicon_svg() -> impl IntoResponse {
 
 async fn status_handler(State(shared): State<Arc<Shared>>) -> impl IntoResponse {
     let s = shared.snapshot();
-    axum::Json(serde_json::json!({
-        "state": match &s.state {
-            RunState::Error(_) => "error",
-            RunState::Idle => "idle",
-            RunState::Starting => "starting",
-            RunState::Streaming => "streaming",
-            RunState::Stopping => "stopping",
-        },
-        "streaming": s.state == RunState::Streaming,
-        "channels": s.channels.as_str(),
-        "mode": s.mode.as_str(),
-        "port": s.port,
-        "url": s.url,
-        "previousSink": s.previous_sink,
-        "chunkRate": s.chunk_rate,
-        "listeners": s.listeners,
-        "lastError": s.last_error,
-    }))
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({
+            "state": match &s.state {
+                RunState::Error(_) => "error",
+                RunState::Idle => "idle",
+                RunState::Starting => "starting",
+                RunState::Streaming => "streaming",
+                RunState::Stopping => "stopping",
+            },
+            "streaming": s.state == RunState::Streaming,
+            "channels": s.channels.as_str(),
+            "mode": s.mode.as_str(),
+            "port": s.port,
+            "url": s.url,
+            "previousSink": s.previous_sink,
+            "chunkRate": s.chunk_rate,
+            "listeners": s.listeners,
+            "lastError": s.last_error,
+        })),
+    )
 }
 
 /// Debug endpoint: raw PCM, no framing. `curl -s http://IP:8765/pcm | ffplay -f s16le -ar 48000 -ch_layout mono -`
