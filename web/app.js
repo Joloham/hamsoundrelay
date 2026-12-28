@@ -3,7 +3,18 @@
 const $ = (id) => document.getElementById(id);
 const WIRE_RATE = 48000;
 const WIRE_CHUNK_FRAMES = 480; // 10 ms
-const LS = { gain: 'ps.gainDb', target: 'ps.targetMs', muted: 'ps.muted' };
+const TARGET_DEFAULT = 50;
+const TARGET_MIN = 30;
+const TARGET_MAX = 200;
+const LS = { gain: 'ps.gainDb', target: 'ps.targetMs.v2', muted: 'ps.muted' };
+
+function clampTarget(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return TARGET_DEFAULT;
+  return Math.min(TARGET_MAX, Math.max(TARGET_MIN, Math.round(n / 10) * 10));
+}
+
+const savedTarget = localStorage.getItem(LS.target);
 
 const state = {
   ctx: null,
@@ -20,7 +31,7 @@ const state = {
   stats: { bufferMs: 0, underruns: 0, playing: false },
   cfg: {
     gainDb: Number(localStorage.getItem(LS.gain) ?? 0),
-    targetMs: Number(localStorage.getItem(LS.target) ?? 70),
+    targetMs: savedTarget === null ? TARGET_DEFAULT : clampTarget(savedTarget),
     muted: localStorage.getItem(LS.muted) === '1',
   },
 };
@@ -113,7 +124,7 @@ function makeWorkletPlayer(ctx, node) {
 // Browsers only expose `AudioContext.audioWorklet` in secure contexts (HTTPS or localhost), and
 // this app is normally opened as http://<lan-ip>:8765/ on the phone, so the fallback is the
 // common path there. It implements the same ring buffer / prebuffer / soft-limiter logic as
-// worklet.js, on the main thread, with a larger block (2048 frames ≈ 43 ms at 48 kHz).
+// worklet.js, on the main thread, with a larger block (1024 frames ≈ 21 ms at 48 kHz).
 class ScriptPlayer {
   constructor(ctx, bufferSize) {
     this.kind = 'script';
@@ -128,7 +139,7 @@ class ScriptPlayer {
     this.r = 0;
     this.playing = false;
     this.gain = 1;
-    this.targetMs = 70;
+    this.targetMs = TARGET_DEFAULT;
     this.muted = false;
     this.underruns = 0;
     this.trimBlocks = 0;
@@ -288,8 +299,9 @@ function createScriptPlayer(ctx) {
       'this browser exposes neither AudioWorklet nor ScriptProcessor on an insecure (http://) page'
     );
   }
-  // 2048 frames ≈ 43 ms at 48 kHz; 1024 for slow phones would add more glitches than it saves.
-  const size = 2048;
+  // 1024 frames ≈ 21 ms at 48 kHz. Smaller blocks wake the main thread more
+  // often and can glitch on slow phones, but cut playout scheduling delay in half.
+  const size = 1024;
   const player = new ScriptPlayer(ctx, size);
   return player;
 }
@@ -507,7 +519,7 @@ function initControls() {
   });
 
   $('target').addEventListener('input', (e) => {
-    state.cfg.targetMs = Number(e.target.value);
+    state.cfg.targetMs = clampTarget(e.target.value);
     localStorage.setItem(LS.target, String(state.cfg.targetMs));
     $('targetText').textContent = `${state.cfg.targetMs} ms`;
     pushConfig();

@@ -12,7 +12,7 @@ class PcmPlayer extends AudioWorkletProcessor {
     this.r = 0;
     this.playing = false;
     this.gain = 1;
-    this.targetMs = 70;
+    this.targetMs = 50;
     this.muted = false;
     this.underruns = 0;
     this.trim = 0; // remaining single-frame trims for gentle drift correction
