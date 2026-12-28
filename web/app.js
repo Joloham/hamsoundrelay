@@ -2,7 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const WIRE_RATE = 48000;
-const WIRE_CHUNK_FRAMES = 960; // 20 ms
+const WIRE_CHUNK_FRAMES = 480; // 10 ms
 const LS = { gain: 'ps.gainDb', target: 'ps.targetMs', muted: 'ps.muted' };
 
 const state = {

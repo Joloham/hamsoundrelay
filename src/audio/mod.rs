@@ -5,7 +5,7 @@ pub mod pulse;
 
 use crate::config::{Channels, OutputMode, RuntimeState};
 use crate::core::Event;
-use crate::shared::SAMPLE_RATE;
+use crate::shared::{CHUNK_FRAMES, SAMPLE_RATE};
 use anyhow::{Result, anyhow, bail};
 use libpulse_binding as libpulse;
 use libpulse::context::{Context, FlagSet as ContextFlagSet, State as ContextState};
@@ -22,10 +22,10 @@ use std::thread::JoinHandle;
 use std::time::Duration as StdDuration;
 use tokio::sync::{mpsc, oneshot};
 
-/// 20 ms of 48 kHz stereo s16le: 960 frames × 2 ch × 2 bytes = 3840 bytes.
-pub const FRAME_BYTES_STEREO: usize = 960 * 2 * 2;
-/// 20 ms of 48 kHz mono s16le: 1920 bytes.
-pub const FRAME_BYTES_MONO: usize = 960 * 2;
+/// 10 ms of 48 kHz stereo s16le: 480 frames × 2 ch × 2 bytes = 1920 bytes.
+pub const FRAME_BYTES_STEREO: usize = CHUNK_FRAMES as usize * 2 * 2;
+/// 10 ms of 48 kHz mono s16le: 960 bytes.
+pub const FRAME_BYTES_MONO: usize = CHUNK_FRAMES as usize * 2;
 const FRAME_BYTES: usize = FRAME_BYTES_STEREO;
 
 pub enum AudioCmd {
@@ -308,7 +308,7 @@ fn spawn_capture(
 }
 
 /// Capture thread: a private standard main loop records the monitor via `Stream::peek` (no
-/// callbacks, no fixed fragment alignment assumptions), re-frames into 20 ms chunks, optionally
+/// callbacks, no fixed fragment alignment assumptions), re-frames into 10 ms chunks, optionally
 /// tees them to the previous default sink through pa_simple, and forwards them to the actor.
 fn capture_loop(
     cap_tx: &mpsc::UnboundedSender<Event>,
@@ -349,7 +349,7 @@ fn capture_loop(
         tlength: u32::MAX,
         prebuf: u32::MAX,
         minreq: u32::MAX,
-        // Ask the server for 20 ms fragments (not relied upon: peek handles any size).
+        // Ask the server for 10 ms fragments (not relied upon: peek handles any size).
         fragsize: FRAME_BYTES as u32,
     };
     let monitor = format!("{}.monitor", pulse::NULL_SINK_NAME);
@@ -381,9 +381,11 @@ fn capture_loop(
     let tee_chunk_bytes = channels_chunk_bytes(channels);
     let tee_channels = channels.pcm_channels();
     let tee_spec = Spec { format: Format::S16le, rate: SAMPLE_RATE, channels: tee_channels };
+    // Keep the local PC playback buffer in milliseconds (about 160 ms max,
+    // 80 ms target) even though the wire chunk size changed.
     let tee_attr = BufferAttr {
-        maxlength: (tee_chunk_bytes * 8) as u32,
-        tlength: (tee_chunk_bytes * 4) as u32,
+        maxlength: (tee_chunk_bytes * 16) as u32,
+        tlength: (tee_chunk_bytes * 8) as u32,
         prebuf: u32::MAX,
         minreq: tee_chunk_bytes as u32,
         fragsize: u32::MAX,
@@ -524,8 +526,10 @@ mod tests {
     }
 
     #[test]
-    fn chunk_sizes_match_20ms() {
-        assert_eq!(FRAME_BYTES_STEREO, 3840);
-        assert_eq!(FRAME_BYTES_MONO, 1920);
+    fn chunk_sizes_match_10ms() {
+        assert_eq!(crate::shared::FRAME_MS, 10);
+        assert_eq!(CHUNK_FRAMES, 480);
+        assert_eq!(FRAME_BYTES_STEREO, 1920);
+        assert_eq!(FRAME_BYTES_MONO, 960);
     }
 }

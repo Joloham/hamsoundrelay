@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::{broadcast, watch};
 
-/// One 20 ms audio chunk ready for the wire: `[u64 LE sample_index][PCM s16le]`.
+/// One 10 ms audio chunk ready for the wire: `[u64 LE sample_index][PCM s16le]`.
 #[derive(Clone, Debug)]
 pub struct Chunk {
     /// Frames per channel since the stream started.
@@ -17,8 +17,8 @@ pub struct Chunk {
 }
 
 pub const SAMPLE_RATE: u32 = 48_000;
-pub const FRAME_MS: u32 = 20;
-pub const CHUNK_FRAMES: u32 = SAMPLE_RATE / 1000 * FRAME_MS; // 960
+pub const FRAME_MS: u32 = 10;
+pub const CHUNK_FRAMES: u32 = SAMPLE_RATE / 1000 * FRAME_MS; // 480
 /// Maximum number of simultaneous phones / WebSocket listeners.
 pub const MAX_LISTENERS: usize = 32;
 

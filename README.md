@@ -16,7 +16,7 @@ Built with the help of an LLM.
 ## Features
 
 - Send all PC audio to a phone browser; use **Phone + PC speakers** or **Phone only**.
-- Mono or stereo, 48 kHz, 16-bit PCM in 20 ms chunks.
+- Mono or stereo, 48 kHz, 16-bit PCM in 10 ms chunks.
 - Phone controls: gain boost (0…+12 dB) with limiter, mute, and buffer target (40–200 ms).
 - Several phones at once (up to 32); slow clients are dropped.
 - Reconnects automatically, and restores your default output on stop, window close, or crash.

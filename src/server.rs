@@ -28,7 +28,7 @@ const FAVICON_SVG: &str =
 
 /// Phone status messages are tiny JSON text; keep the inbound WebSocket budget
 /// far below tungstenite's 64 MiB / 16 MiB defaults. Outgoing audio frames are
-/// ~3.8 KiB and unaffected by these read-side limits.
+/// ~1.9 KiB and unaffected by these read-side limits.
 const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 1024;
 const MAX_REPORTED_BUFFER_MS: u32 = 10_000;
