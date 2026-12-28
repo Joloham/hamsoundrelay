@@ -453,14 +453,14 @@ fn tee_writer_loop(
             }
         }
 
-        if let Some(s) = stream.as_ref() {
-            if s.write(&frame).is_err() {
-                tracing::warn!("local playback stream failed; retrying in 2 s");
-                stream = None;
-                let mut q = lock.lock().unwrap();
-                q.frames.clear();
-                retry_at = Some(Instant::now() + TEE_RETRY);
-            }
+        if let Some(s) = stream.as_ref()
+            && s.write(&frame).is_err()
+        {
+            tracing::warn!("local playback stream failed; retrying in 2 s");
+            stream = None;
+            let mut q = lock.lock().unwrap();
+            q.frames.clear();
+            retry_at = Some(Instant::now() + TEE_RETRY);
         }
     }
 }
@@ -584,13 +584,16 @@ fn capture_loop(
 
             // Forward to phones first; local PC playback is best-effort and must
             // not hold up the websocket fan-out.
-            if cap_tx.send(Event::Pcm(out.clone())).is_err() {
+            let tee_frame = if tee_enabled.load(Ordering::Acquire) {
+                tee.map(|t| (t, out.clone()))
+            } else {
+                None
+            };
+            if cap_tx.send(Event::Pcm(out)).is_err() {
                 return Ok(());
             }
-            if tee_enabled.load(Ordering::Acquire) {
-                if let Some(tee) = tee {
-                    tee.push(out);
-                }
+            if let Some((tee, frame)) = tee_frame {
+                tee.push(frame);
             }
         }
     }
