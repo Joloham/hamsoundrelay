@@ -6,6 +6,12 @@ const WIRE_CHUNK_FRAMES = 480; // 10 ms
 const TARGET_DEFAULT = 50;
 const TARGET_MIN = 30;
 const TARGET_MAX = 200;
+const ADAPT_STEP_UP_MS = 20;
+const ADAPT_STEP_DOWN_MS = 5;
+const ADAPT_MAX_HEADROOM_MS = 60;
+const ADAPT_RAISE_COOLDOWN_MS = 1000;
+const ADAPT_HOLD_MS = 10000;
+const ADAPT_DECAY_INTERVAL_MS = 5000;
 const LS = { gain: 'ps.gainDb', target: 'ps.targetMs.v2', muted: 'ps.muted' };
 
 function clampTarget(value) {
@@ -15,6 +21,7 @@ function clampTarget(value) {
 }
 
 const savedTarget = localStorage.getItem(LS.target);
+const initialTarget = savedTarget === null ? TARGET_DEFAULT : clampTarget(savedTarget);
 
 const state = {
   ctx: null,
@@ -29,9 +36,12 @@ const state = {
   reconnectDelay: 500,
   reconnectTimer: null,
   stats: { bufferMs: 0, underruns: 0, playing: false },
+  // The slider sets the base target; playout may adapt upward from it.
+  activeTargetMs: initialTarget,
+  adapt: { underruns: null, lastUnderrunAt: 0, lastRaiseAt: -Infinity, lastDecayAt: 0 },
   cfg: {
     gainDb: Number(localStorage.getItem(LS.gain) ?? 0),
-    targetMs: savedTarget === null ? TARGET_DEFAULT : clampTarget(savedTarget),
+    targetMs: initialTarget,
     muted: localStorage.getItem(LS.muted) === '1',
   },
 };
@@ -56,11 +66,17 @@ function updateLatencyInfo() {
   $('latencyText').textContent = `${Math.round((base + out) * 1000 + block)} ms`;
 }
 
+function updateTargetLabel() {
+  const base = state.cfg.targetMs;
+  const active = state.activeTargetMs;
+  $('targetText').textContent = active === base ? `${base} ms` : `${base} ms (using ${active} ms)`;
+}
+
 function refreshLabels() {
   $('gain').value = state.cfg.gainDb;
   $('gainText').textContent = `+${state.cfg.gainDb} dB`;
   $('target').value = state.cfg.targetMs;
-  $('targetText').textContent = `${state.cfg.targetMs} ms`;
+  updateTargetLabel();
   const b = $('mute');
   b.textContent = state.cfg.muted ? 'Muted' : 'Mute';
   b.classList.toggle('active', state.cfg.muted);
@@ -75,9 +91,47 @@ function pushConfig() {
   if (!state.player) return;
   state.player.setConfig({
     gain: gainLinear(),
-    targetMs: state.cfg.targetMs,
+    targetMs: state.activeTargetMs,
     muted: state.cfg.muted,
   });
+}
+
+function resetAdaptation() {
+  const now = performance.now();
+  state.activeTargetMs = state.cfg.targetMs;
+  state.adapt = { underruns: null, lastUnderrunAt: now, lastRaiseAt: -Infinity, lastDecayAt: now };
+  updateTargetLabel();
+}
+
+function setActiveTarget(targetMs) {
+  state.activeTargetMs = targetMs;
+  updateTargetLabel();
+  pushConfig();
+}
+
+function adaptOnStats(m, now) {
+  const a = state.adapt;
+  const previous = a.underruns;
+  a.underruns = m.underruns;
+  if (previous !== null && m.underruns > previous) {
+    a.lastUnderrunAt = now;
+    a.lastDecayAt = now;
+    const limit = Math.min(TARGET_MAX, state.cfg.targetMs + ADAPT_MAX_HEADROOM_MS);
+    if (state.activeTargetMs < limit && now - a.lastRaiseAt >= ADAPT_RAISE_COOLDOWN_MS) {
+      setActiveTarget(Math.min(limit, state.activeTargetMs + ADAPT_STEP_UP_MS));
+      a.lastRaiseAt = now;
+    }
+  }
+  if (
+    state.activeTargetMs > state.cfg.targetMs &&
+    m.playing &&
+    state.streaming &&
+    now - a.lastUnderrunAt >= ADAPT_HOLD_MS &&
+    now - a.lastDecayAt >= ADAPT_DECAY_INTERVAL_MS
+  ) {
+    setActiveTarget(Math.max(state.cfg.targetMs, state.activeTargetMs - ADAPT_STEP_DOWN_MS));
+    a.lastDecayAt = now;
+  }
 }
 
 function flushPlayer() {
@@ -86,7 +140,8 @@ function flushPlayer() {
 
 function onStats(m) {
   state.stats = m;
-  const target = state.cfg.targetMs;
+  adaptOnStats(m, performance.now());
+  const target = state.activeTargetMs;
   const span = Math.max(1, target * 2);
   const pct = Math.min(100, Math.max(0, (m.bufferMs / span) * 100));
   $('fill').style.width = pct + '%';
@@ -362,9 +417,12 @@ function onControl(msg) {
     state.channels = msg.channels === 'stereo' ? 2 : 1;
     state.streaming = !!msg.streaming;
     if (msg.type === 'stream') {
-      // Layout may have changed and the index restarts; drop stale buffered audio.
+      // Layout may have changed and the index restarts; drop stale buffered audio
+      // and give the new stream a fresh start at the base target.
       state.lastIndex = -1;
       flushPlayer();
+      resetAdaptation();
+      pushConfig();
     }
     updateStreamInfo();
     if (state.streaming) {
@@ -416,6 +474,7 @@ async function start() {
     }
 
     state.player = player;
+    resetAdaptation();
     await ctx.resume();
     pushConfig();
 
@@ -521,7 +580,7 @@ function initControls() {
   $('target').addEventListener('input', (e) => {
     state.cfg.targetMs = clampTarget(e.target.value);
     localStorage.setItem(LS.target, String(state.cfg.targetMs));
-    $('targetText').textContent = `${state.cfg.targetMs} ms`;
+    resetAdaptation();
     pushConfig();
   });
 
