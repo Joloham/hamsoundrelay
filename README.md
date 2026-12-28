@@ -18,6 +18,7 @@ Built with the help of an LLM.
 - Send all PC audio to a phone browser; use **Phone + PC speakers** or **Phone only**.
 - Mono or stereo, 48 kHz, 16-bit PCM in 10 ms chunks.
 - Phone controls: gain boost (0…+12 dB) with limiter, mute, and buffer target (30–200 ms).
+- Adaptive phone buffer: raises the active target after underruns, then relaxes it when playback is stable.
 - Several phones at once (up to 32); slow clients are dropped.
 - Reconnects automatically, and restores your default output on stop, window close, or crash.
 - Headless mode for terminal-only use.
@@ -119,6 +120,8 @@ IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
   while listening; screen-off may pause audio in some browsers.
 - `AudioWorklet` requires HTTPS, so over plain HTTP the phone uses a ScriptProcessor fallback
   with the same buffering, gain, limiter, and drift handling.
+- The buffer slider sets the base target. After an underrun the page temporarily raises the
+  active target (shown as `using X ms`) and lowers it again after a stable period.
 
 ## CLI
 

@@ -33,7 +33,6 @@
     <binary>ham-sound-relay</binary>
   </provides>
   <requires>
-    <display>Graphical</display>
     <internet>always</internet>
   </requires>
   <recommends>
@@ -43,9 +42,19 @@
   <developer id="io.github.joloham">
     <name>joloham</name>
   </developer>
-  <url type="homepage">https://github.com/joloham/ham-sound-relay</url>
+  <url type="homepage">https://github.com/Joloham/hamsoundrelay</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-28">
+      <description>
+        <p>Lower latency and security hardening.</p>
+        <ul>
+          <li>10 ms audio chunks, TCP_NODELAY, and phone delivery no longer waits for PC playback.</li>
+          <li>Lower default phone buffer, smaller ScriptProcessor blocks, and automatic buffer headroom after underruns.</li>
+          <li>Host and WebSocket Origin validation, security headers, listener and message limits, and debug endpoints gated behind HAM_SOUND_RELAY_DEBUG_HTTP=1.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-26">
       <description>
         <p>First release.</p>
