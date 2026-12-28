@@ -16,10 +16,11 @@ use libpulse::stream::{
     Direction, FlagSet as StreamFlagSet, PeekResult, State as StreamState, Stream,
 };
 use libpulse_simple_binding::Simple;
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration as StdDuration;
+use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 /// 10 ms of 48 kHz stereo s16le: 480 frames × 2 ch × 2 bytes = 1920 bytes.
@@ -27,6 +28,9 @@ pub const FRAME_BYTES_STEREO: usize = CHUNK_FRAMES as usize * 2 * 2;
 /// 10 ms of 48 kHz mono s16le: 960 bytes.
 pub const FRAME_BYTES_MONO: usize = CHUNK_FRAMES as usize * 2;
 const FRAME_BYTES: usize = FRAME_BYTES_STEREO;
+/// Local PC playback queue; at 10 ms per frame this is about 80 ms of headroom.
+const TEE_QUEUE_FRAMES: usize = 8;
+const TEE_RETRY: StdDuration = StdDuration::from_secs(2);
 
 pub enum AudioCmd {
     Start {
@@ -298,23 +302,177 @@ fn spawn_capture(
     std::thread::Builder::new()
         .name("capture".into())
         .spawn(move || {
-            if let Err(e) =
-                capture_loop(&cap_tx, &stop, &tee_enabled, prev_sink.as_deref(), channels)
-            {
+            // Host playback gets its own writer thread. A slow local sink (for example
+            // Bluetooth) must never block capture or phone delivery.
+            let tee = prev_sink.and_then(|sink| {
+                match TeeWriter::spawn(tee_enabled.clone(), sink, channels) {
+                    Ok(t) => Some(t),
+                    Err(e) => {
+                        tracing::warn!("could not start local playback tee: {e}");
+                        None
+                    }
+                }
+            });
+            if let Err(e) = capture_loop(&cap_tx, &stop, &tee_enabled, tee.as_ref(), channels) {
                 let _ = cap_tx.send(Event::CaptureFailed(format!("{e:#}")));
             }
         })
         .expect("spawn capture thread")
 }
 
+type TeeQueueState = Arc<(Mutex<TeeQueue>, Condvar)>;
+
+struct TeeQueue {
+    frames: VecDeque<Vec<u8>>,
+    closed: bool,
+}
+
+/// Bounded hand-off from the capture thread to the local PC playback writer.
+struct TeeWriter {
+    queue: TeeQueueState,
+    join: Option<JoinHandle<()>>,
+}
+
+impl TeeWriter {
+    fn spawn(enabled: Arc<AtomicBool>, sink: String, channels: Channels) -> std::io::Result<Self> {
+        let queue: TeeQueueState = Arc::new((
+            Mutex::new(TeeQueue { frames: VecDeque::new(), closed: false }),
+            Condvar::new(),
+        ));
+        let writer_queue = queue.clone();
+        let join = std::thread::Builder::new()
+            .name("tee".into())
+            .spawn(move || tee_writer_loop(&writer_queue, &enabled, &sink, channels))?;
+        Ok(Self { queue, join: Some(join) })
+    }
+
+    /// Never blocks: when the sink is behind, drop the oldest queued audio so the
+    /// writer catches up with live sound instead of accumulating latency.
+    fn push(&self, frame: Vec<u8>) {
+        let (lock, ready) = &*self.queue;
+        let mut q = lock.lock().unwrap();
+        while q.frames.len() >= TEE_QUEUE_FRAMES {
+            q.frames.pop_front();
+        }
+        q.frames.push_back(frame);
+        ready.notify_one();
+    }
+}
+
+impl Drop for TeeWriter {
+    fn drop(&mut self) {
+        let (lock, ready) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.closed = true;
+            q.frames.clear();
+            ready.notify_all();
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+fn tee_writer_loop(
+    queue: &TeeQueueState,
+    enabled: &AtomicBool,
+    sink: &str,
+    channels: Channels,
+) {
+    let tee_chunk_bytes = channels_chunk_bytes(channels);
+    let tee_channels = channels.pcm_channels();
+    let spec = Spec { format: Format::S16le, rate: SAMPLE_RATE, channels: tee_channels };
+    // Keep the local PC playback buffer in milliseconds (about 160 ms max,
+    // 80 ms target) even though the wire chunk size changed.
+    let attr = BufferAttr {
+        maxlength: (tee_chunk_bytes * 16) as u32,
+        tlength: (tee_chunk_bytes * 8) as u32,
+        prebuf: u32::MAX,
+        minreq: tee_chunk_bytes as u32,
+        fragsize: u32::MAX,
+    };
+
+    let (lock, ready) = &**queue;
+    let mut stream: Option<Simple> = None;
+    let mut warned = false;
+    let mut retry_at: Option<Instant> = None;
+
+    loop {
+        let frame = {
+            let mut q = lock.lock().unwrap();
+            loop {
+                if !enabled.load(Ordering::Acquire) {
+                    q.frames.clear();
+                    stream = None;
+                    warned = false;
+                    retry_at = None;
+                }
+                if let Some(frame) = q.frames.pop_front() {
+                    break Some(frame);
+                }
+                if q.closed {
+                    break None;
+                }
+                let (guard, _) = ready.wait_timeout(q, StdDuration::from_millis(100)).unwrap();
+                q = guard;
+            }
+        };
+        let Some(frame) = frame else { return };
+        if !enabled.load(Ordering::Acquire) {
+            continue;
+        }
+
+        if stream.is_none() {
+            if retry_at.is_some_and(|t| Instant::now() < t) {
+                continue;
+            }
+            match Simple::new(
+                None,
+                pulse::APP_NAME,
+                Direction::Playback,
+                Some(sink),
+                "Ham Sound Relay local playback",
+                &spec,
+                None,
+                Some(&attr),
+            ) {
+                Ok(s) => {
+                    tracing::info!("local playback tee -> {sink}");
+                    stream = Some(s);
+                    warned = false;
+                    retry_at = None;
+                }
+                Err(e) => {
+                    if !warned {
+                        tracing::warn!("could not open local playback stream on {sink}: {e:?}");
+                        warned = true;
+                    }
+                    retry_at = Some(Instant::now() + TEE_RETRY);
+                    continue;
+                }
+            }
+        }
+
+        if let Some(s) = stream.as_ref() {
+            if s.write(&frame).is_err() {
+                tracing::warn!("local playback stream failed; retrying in 2 s");
+                stream = None;
+                let mut q = lock.lock().unwrap();
+                q.frames.clear();
+                retry_at = Some(Instant::now() + TEE_RETRY);
+            }
+        }
+    }
+}
+
 /// Capture thread: a private standard main loop records the monitor via `Stream::peek` (no
-/// callbacks, no fixed fragment alignment assumptions), re-frames into 10 ms chunks, optionally
-/// tees them to the previous default sink through pa_simple, and forwards them to the actor.
+/// callbacks, no fixed fragment alignment assumptions), re-frames into 10 ms chunks, hands them
+/// to the actor for phone delivery, and offers them to the local playback tee without waiting.
 fn capture_loop(
     cap_tx: &mpsc::UnboundedSender<Event>,
     stop: &AtomicBool,
     tee_enabled: &AtomicBool,
-    prev_sink: Option<&str>,
+    tee: Option<&TeeWriter>,
     channels: Channels,
 ) -> Result<()> {
     let mut mainloop = StdMainloop::new()
@@ -377,23 +535,7 @@ fn capture_loop(
     }
     tracing::debug!("capture stream ready");
 
-    // Local playback (tee) uses the same channel layout the phone receives.
-    let tee_chunk_bytes = channels_chunk_bytes(channels);
-    let tee_channels = channels.pcm_channels();
-    let tee_spec = Spec { format: Format::S16le, rate: SAMPLE_RATE, channels: tee_channels };
-    // Keep the local PC playback buffer in milliseconds (about 160 ms max,
-    // 80 ms target) even though the wire chunk size changed.
-    let tee_attr = BufferAttr {
-        maxlength: (tee_chunk_bytes * 16) as u32,
-        tlength: (tee_chunk_bytes * 8) as u32,
-        prebuf: u32::MAX,
-        minreq: tee_chunk_bytes as u32,
-        fragsize: u32::MAX,
-    };
-
     let mut acc: Vec<u8> = Vec::with_capacity(FRAME_BYTES * 8);
-    let mut tee: Option<Simple> = None;
-    let mut tee_warned = false;
 
     loop {
         if stop.load(Ordering::Acquire) {
@@ -440,49 +582,15 @@ fn capture_loop(
                 Channels::Stereo => frame,
             };
 
-            let want_tee = tee_enabled.load(Ordering::Acquire);
-            if want_tee && tee.is_none() {
-                if let Some(sink) = prev_sink {
-                    match Simple::new(
-                        None,
-                        pulse::APP_NAME,
-                        Direction::Playback,
-                        Some(sink),
-                        "Ham Sound Relay local playback",
-                        &tee_spec,
-                        None,
-                        Some(&tee_attr),
-                    ) {
-                        Ok(t) => {
-                            tracing::info!("local playback tee -> {sink}");
-                            tee = Some(t);
-                            tee_warned = false;
-                        }
-                        Err(e) => {
-                            if !tee_warned {
-                                tracing::warn!(
-                                    "could not open local playback stream on {sink}: {e:?}"
-                                );
-                                tee_warned = true;
-                            }
-                        }
-                    }
-                }
-            } else if !want_tee {
-                tee = None;
-                tee_warned = false;
-            }
-
-            // Write to the tee before forwarding so the PC output stays in step with the phones.
-            if let Some(t) = tee.as_ref() {
-                if t.write(&out).is_err() {
-                    tracing::warn!("local playback stream failed; continuing without it");
-                    tee = None;
-                }
-            }
-
-            if cap_tx.send(Event::Pcm(out)).is_err() {
+            // Forward to phones first; local PC playback is best-effort and must
+            // not hold up the websocket fan-out.
+            if cap_tx.send(Event::Pcm(out.clone())).is_err() {
                 return Ok(());
+            }
+            if tee_enabled.load(Ordering::Acquire) {
+                if let Some(tee) = tee {
+                    tee.push(out);
+                }
             }
         }
     }
