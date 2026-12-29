@@ -252,6 +252,30 @@ fn restore_refuses_while_lock_is_held_and_acquires_after_crash() {
     assert_eq!(query_state(&env.socket).as_deref(), None);
 }
 
+#[test]
+fn headless_initial_bind_failure_exits_nonzero() {
+    let env = TestEnv::new("bindfail");
+    let blocker = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let port = blocker.local_addr().unwrap().port();
+    let child = env
+        .command()
+        .args(["--headless", "--port", &port.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = wait_output(child, Duration::from_secs(5));
+    assert!(!out.status.success(), "headless bind failure must exit non-zero");
+    let combined = format!("{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert!(
+        combined.contains("HTTP server unavailable") || combined.contains("cannot listen on port"),
+        "output was: {combined}"
+    );
+    assert_eq!(query_state(&env.socket).as_deref(), None);
+    drop(blocker);
+}
+
 fn pulse_available() -> bool {
     Command::new("pulseaudio")
         .arg("--version")

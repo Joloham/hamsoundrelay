@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
@@ -56,9 +57,37 @@ fn parse_status_update(txt: &str) -> Option<(u32, u32)> {
     Some((buffer_ms, underruns))
 }
 
+/// Per-server shutdown signal; closing it explicitly ends WebSocket and `/pcm` streams.
+#[derive(Clone)]
+pub struct ServerControl {
+    close_tx: watch::Sender<bool>,
+}
+
+impl ServerControl {
+    pub fn new() -> Self {
+        let (close_tx, _) = watch::channel(false);
+        Self { close_tx }
+    }
+
+    pub fn close(&self) {
+        let _ = self.close_tx.send(true);
+    }
+
+    fn subscribe(&self) -> watch::Receiver<bool> {
+        self.close_tx.subscribe()
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    shared: Arc<Shared>,
+    close_rx: watch::Receiver<bool>,
+}
+
 pub async fn serve(
     listener: TcpListener,
     shared: Arc<Shared>,
+    control: ServerControl,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
     // Audio travels in many small, latency-sensitive WebSocket writes. Disable
@@ -69,14 +98,14 @@ pub async fn serve(
         }
     });
     let debug_http = matches!(std::env::var("HAM_SOUND_RELAY_DEBUG_HTTP").as_deref(), Ok("1"));
-    let app = router(shared, debug_http);
+    let app = router(shared, debug_http, control.subscribe());
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
     if let Err(e) = axum::serve(listener, service).with_graceful_shutdown(shutdown).await {
         tracing::error!("http server error: {e}");
     }
 }
 
-fn router(shared: Arc<Shared>, debug_http: bool) -> Router {
+fn router(shared: Arc<Shared>, debug_http: bool, close_rx: watch::Receiver<bool>) -> Router {
     let mut app = Router::new()
         .route("/", get(index))
         .route("/app.js", get(app_js))
@@ -89,8 +118,9 @@ fn router(shared: Arc<Shared>, debug_http: bool) -> Router {
             .route("/pcm", get(pcm_handler))
             .route("/api/status", get(status_handler));
     }
+    let state = AppState { shared, close_rx };
     app.layer(middleware::from_fn(guard_request))
-        .with_state(shared)
+        .with_state(state)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,8 +275,8 @@ async fn favicon_svg() -> impl IntoResponse {
     )
 }
 
-async fn status_handler(State(shared): State<Arc<Shared>>) -> impl IntoResponse {
-    let s = shared.snapshot();
+async fn status_handler(State(app): State<AppState>) -> impl IntoResponse {
+    let s = app.shared.snapshot();
     (
         [(header::CACHE_CONTROL, "no-store")],
         axum::Json(serde_json::json!({
@@ -271,17 +301,28 @@ async fn status_handler(State(shared): State<Arc<Shared>>) -> impl IntoResponse 
 }
 
 /// Debug endpoint: raw PCM, no framing. `curl -s http://IP:8765/pcm | ffplay -f s16le -ar 48000 -ch_layout mono -`
-async fn pcm_handler(State(shared): State<Arc<Shared>>) -> Response {
-    let rx = shared.audio_tx.subscribe();
-    let channels = shared.channels().pcm_channels();
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+async fn pcm_handler(State(app): State<AppState>) -> Response {
+    let rx = app.shared.audio_tx.subscribe();
+    let channels = app.shared.channels().pcm_channels();
+    let close_rx = app.close_rx;
+    let stream = futures_util::stream::unfold((rx, close_rx), |(mut rx, mut close_rx)| async move {
         loop {
-            match rx.recv().await {
-                Ok(chunk) => {
-                    return Some((Ok::<Bytes, std::io::Error>(chunk.pcm.clone()), rx));
+            if *close_rx.borrow() {
+                return None;
+            }
+            tokio::select! {
+                changed = close_rx.changed() => {
+                    if changed.is_err() || *close_rx.borrow() {
+                        return None;
+                    }
                 }
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => return None,
+                r = rx.recv() => match r {
+                    Ok(chunk) => {
+                        return Some((Ok::<Bytes, std::io::Error>(chunk.pcm.clone()), (rx, close_rx)));
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
             }
         }
     });
@@ -298,9 +339,9 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    State(shared): State<Arc<Shared>>,
+    State(app): State<AppState>,
 ) -> Response {
-    if shared.listener_count() >= MAX_LISTENERS {
+    if app.shared.listener_count() >= MAX_LISTENERS {
         return (StatusCode::SERVICE_UNAVAILABLE, "too many listeners").into_response();
     }
     let ua = headers
@@ -309,9 +350,11 @@ async fn ws_handler(
         .unwrap_or("");
     let label = describe_client(ua);
     let ip = addr.ip().to_string();
+    let shared = app.shared;
+    let close_rx = app.close_rx;
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, shared, label, ip))
+        .on_upgrade(move |socket| handle_socket(socket, shared, close_rx, label, ip))
 }
 
 /// "Android · Chrome", "iPhone · Safari", ... from a User-Agent string.
@@ -363,7 +406,13 @@ impl Drop for ListenerGuard {
     }
 }
 
-async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip: String) {
+async fn handle_socket(
+    socket: WebSocket,
+    shared: Arc<Shared>,
+    mut close_rx: watch::Receiver<bool>,
+    label: String,
+    ip: String,
+) {
     let (mut sender, mut receiver) = socket.split();
     let Some(id) = shared.try_add_listener(label, ip) else {
         let _ = sender
@@ -400,7 +449,27 @@ async fn handle_socket(socket: WebSocket, shared: Arc<Shared>, label: String, ip
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
+        if *close_rx.borrow() {
+            let _ = sender
+                .send(Message::Close(Some(CloseFrame {
+                    code: 1001,
+                    reason: "server restarting".into(),
+                })))
+                .await;
+            break;
+        }
         tokio::select! {
+            changed = close_rx.changed() => {
+                if changed.is_err() || *close_rx.borrow() {
+                    let _ = sender
+                        .send(Message::Close(Some(CloseFrame {
+                            code: 1001,
+                            reason: "server restarting".into(),
+                        })))
+                        .await;
+                    break;
+                }
+            }
             r = audio_rx.recv() => match r {
                 Ok(chunk) => {
                     let mut frame = Vec::with_capacity(8 + chunk.pcm.len());
@@ -603,6 +672,18 @@ mod tests {
         assert_eq!(parse_status_update(r#"{"type":"status"}"#), Some((0, 0)));
         assert_eq!(parse_status_update(r#"{"type":"hello","bufferMs":10}"#), None);
         assert_eq!(parse_status_update("not json"), None);
+    }
+
+    #[tokio::test]
+    async fn pcm_stream_closes_when_server_stops() {
+        let shared = Shared::new(&crate::config::Settings::default());
+        let control = ServerControl::new();
+        let app = AppState { shared, close_rx: control.subscribe() };
+        let resp = pcm_handler(State(app)).await;
+        let mut body = Box::pin(resp.into_body().into_data_stream());
+        control.close();
+        let next = tokio::time::timeout(Duration::from_secs(1), body.next()).await.unwrap();
+        assert!(next.is_none(), "pcm stream should end after close, got {next:?}");
     }
 
     #[test]

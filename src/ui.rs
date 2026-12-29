@@ -665,7 +665,9 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     port_row.append(&apply_btn);
     port_box.append(&port_row);
 
-    let port_hint = gtk::Label::new(Some("1024–65535. Applying reconnects any connected phones."));
+    let port_hint = gtk::Label::new(Some(
+        "1024–65535. Changing the port disconnects connected phones; scan the new QR code/address after reopening this dialog.",
+    ));
     port_hint.add_css_class("dim-label");
     port_hint.add_css_class("caption");
     port_hint.set_wrap(true);
@@ -676,17 +678,75 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     {
         let apply: Rc<dyn Fn()> = {
             let handle = handle.clone();
+            let shared = shared.clone();
             let port_entry = port_entry.clone();
             let port_hint = port_hint.clone();
             Rc::new(move || match port_entry.text().trim().parse::<u16>() {
                 Ok(p) if p >= 1024 => {
+                    let current = shared.snapshot();
+                    if current.port == p && current.url.is_some() {
+                        port_entry.remove_css_class("error");
+                        port_hint.remove_css_class("error");
+                        port_hint.add_css_class("dim-label");
+                        port_hint.set_text(&format!(
+                            "Port is already {p}. Close and reopen this dialog to refresh the QR code and address."
+                        ));
+                        return;
+                    }
                     port_entry.remove_css_class("error");
                     port_hint.remove_css_class("error");
                     port_hint.add_css_class("dim-label");
                     port_hint.set_text(&format!(
-                        "Port set to {p}. Reopen this dialog to refresh the QR code and address."
+                        "Applying port {p}… Connected phones will disconnect and must scan the new QR code."
                     ));
+                    let mut rx = shared.snapshot_rx();
+                    let _ = rx.borrow_and_update();
                     handle.send(Command::SetPort(p));
+                    let port_entry = port_entry.clone();
+                    let port_hint = port_hint.clone();
+                    glib::MainContext::default().spawn_local(async move {
+                        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                        loop {
+                            if rx.has_changed().unwrap_or(false) {
+                                let snap = rx.borrow_and_update().clone();
+                                if snap.port == p
+                                    && snap.url.is_some()
+                                    && !snap
+                                        .last_error
+                                        .as_deref()
+                                        .is_some_and(|e| e.starts_with("server:"))
+                                {
+                                    port_entry.remove_css_class("error");
+                                    port_hint.remove_css_class("error");
+                                    port_hint.add_css_class("dim-label");
+                                    port_hint.set_text(&format!(
+                                        "Port set to {p}. Connected phones were disconnected — close and reopen this dialog to refresh the QR code, then scan it on your phone."
+                                    ));
+                                    break;
+                                }
+                                if let Some(err) = snap.last_error.as_deref()
+                                    && err.starts_with("server:")
+                                    && err.contains(&format!("cannot listen on port {p}"))
+                                {
+                                    port_entry.add_css_class("error");
+                                    port_hint.remove_css_class("dim-label");
+                                    port_hint.add_css_class("error");
+                                    port_hint.set_text(&format!(
+                                        "Could not use port {p}; kept port {}. {err}",
+                                        snap.port
+                                    ));
+                                    break;
+                                }
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                port_hint.set_text(&format!(
+                                    "No confirmation for port {p}. Check the main window for errors."
+                                ));
+                                break;
+                            }
+                            glib::timeout_future(Duration::from_millis(50)).await;
+                        }
+                    });
                 }
                 _ => {
                     port_entry.add_css_class("error");

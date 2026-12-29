@@ -157,8 +157,7 @@ fn main() -> Result<()> {
 
     if mode == LaunchMode::Headless {
         control.mark_headless_ready();
-        run_headless(&rt, &shared, &handle, &control);
-        return Ok(());
+        return run_headless(&rt, &shared, &handle, &control);
     }
 
     #[cfg(feature = "gui")]
@@ -300,7 +299,7 @@ fn run_headless(
     shared: &Arc<Shared>,
     handle: &CoreHandle,
     control: &InstanceControl,
-) {
+) -> Result<()> {
     let mut rx = shared.snapshot_rx();
 
     // Wait briefly for the HTTP server to bind (or fail).
@@ -322,7 +321,12 @@ fn run_headless(
             print!("{}", discovery::qr_ascii(url));
             println!("\n");
         }
-        (None, Some(err)) => println!("HTTP server unavailable: {err}\n"),
+        (None, Some(err)) => {
+            control.mark_shutting_down();
+            let (tx, _done) = tokio::sync::oneshot::channel();
+            handle.send(Command::Shutdown(tx));
+            return Err(anyhow!("HTTP server unavailable: {err}"));
+        }
         _ => {}
     }
     if s.url.is_some() {
@@ -365,4 +369,5 @@ fn run_headless(
         Ok(Ok(())) => eprintln!("\nStopped; default audio output restored."),
         _ => eprintln!("\nShutdown timed out; if audio is missing, run `ham-sound-relay --restore`."),
     }
+    Ok(())
 }

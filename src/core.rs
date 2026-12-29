@@ -4,7 +4,7 @@
 use crate::audio::{AudioCmd, StopInfo};
 use crate::config::{Channels, OutputMode, RuntimeState, Settings};
 use crate::discovery;
-use crate::server;
+use crate::server::{self, ServerControl};
 use crate::shared::{Chunk, RunState, Shared, CHUNK_FRAMES, FRAME_MS, SAMPLE_RATE};
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
@@ -45,6 +45,12 @@ impl CoreHandle {
 struct ServerHandle {
     task: JoinHandle<()>,
     shutdown: Option<oneshot::Sender<()>>,
+    control: ServerControl,
+}
+
+struct BoundServer {
+    handle: ServerHandle,
+    url: Option<String>,
 }
 
 struct Actor {
@@ -60,6 +66,7 @@ struct Actor {
     chunk_rate: u32,
     chunks_this_sec: u32,
     next_index: u64,
+    save_settings_enabled: bool,
 }
 
 pub fn spawn(rt: &tokio::runtime::Handle, shared: Arc<Shared>, settings: Settings) -> CoreHandle {
@@ -84,6 +91,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, shared: Arc<Shared>, settings: Setting
         chunk_rate: 0,
         chunks_this_sec: 0,
         next_index: 0,
+        save_settings_enabled: true,
     };
     rt.spawn(actor.run(evt_rx));
     CoreHandle { evt_tx }
@@ -91,7 +99,7 @@ pub fn spawn(rt: &tokio::runtime::Handle, shared: Arc<Shared>, settings: Setting
 
 impl Actor {
     async fn run(mut self, mut evt_rx: mpsc::UnboundedReceiver<Event>) {
-        if let Err(e) = self.start_server().await {
+        if let Err(e) = self.start_initial_server().await {
             self.last_error = Some(format!("server: {e:#}"));
         }
 
@@ -129,6 +137,7 @@ impl Actor {
                 }
             }
         }
+        self.stop_server().await;
     }
 
     fn push_snapshot(&self) {
@@ -154,6 +163,9 @@ impl Actor {
     }
 
     fn save_settings(&self) {
+        if !self.save_settings_enabled {
+            return;
+        }
         if let Err(e) = self.settings.save() {
             tracing::warn!("could not save settings: {e:#}");
         }
@@ -189,21 +201,13 @@ impl Actor {
                 self.push_snapshot();
             }
             Command::SetPort(port) => {
-                if self.settings.port == port || port < 1024 {
-                    return;
-                }
-                self.settings.port = port;
-                self.save_settings();
-                if let Err(e) = self.start_server().await {
-                    self.last_error = Some(format!("server: {e:#}"));
-                }
-                self.push_snapshot();
+                self.set_port(port).await;
             }
             Command::Shutdown(ack) => {
                 if matches!(self.state, RunState::Streaming | RunState::Starting) {
                     self.stop_audio().await;
                 }
-                self.stop_server();
+                self.stop_server().await;
                 let _ = ack.send(());
                 self.push_snapshot();
             }
@@ -334,29 +338,218 @@ impl Actor {
         let _ = self.shared.audio_tx.send(chunk);
     }
 
-    fn stop_server(&mut self) {
+    /// Stop the current HTTP server, explicitly closing its WebSocket and `/pcm` streams.
+    async fn stop_server(&mut self) {
         if let Some(mut h) = self.server.take() {
+            h.control.close();
             if let Some(tx) = h.shutdown.take() {
                 let _ = tx.send(());
             }
-            h.task.abort();
+            if tokio::time::timeout(Duration::from_secs(2), &mut h.task).await.is_err() {
+                h.task.abort();
+                let _ = h.task.await;
+            }
         }
     }
 
-    async fn start_server(&mut self) -> Result<()> {
-        self.stop_server();
-        let port = self.settings.port;
+    async fn bind_server(&self, port: u16) -> Result<BoundServer> {
         let listener = TcpListener::bind(("0.0.0.0", port))
             .await
             .with_context(|| format!("cannot listen on port {port}"))?;
         let url = discovery::lan_ip().map(|ip| format!("http://{ip}:{port}/"));
+        let control = ServerControl::new();
         let (tx, rx) = oneshot::channel::<()>();
         let shared = self.shared.clone();
-        let task = tokio::spawn(server::serve(listener, shared, async move {
+        let serve_control = control.clone();
+        let task = tokio::spawn(server::serve(listener, shared, serve_control, async move {
             let _ = rx.await;
         }));
-        self.server = Some(ServerHandle { task, shutdown: Some(tx) });
-        self.url = url;
+        Ok(BoundServer {
+            handle: ServerHandle { task, shutdown: Some(tx), control },
+            url,
+        })
+    }
+
+    async fn start_initial_server(&mut self) -> Result<()> {
+        let port = self.settings.port;
+        let bound = self.bind_server(port).await?;
+        self.server = Some(bound.handle);
+        self.url = bound.url;
         Ok(())
+    }
+
+    /// Transactional port change: bind the new port first, keep the old server on failure.
+    async fn set_port(&mut self, port: u16) {
+        if port < 1024 {
+            return;
+        }
+        let had_server = self.server.is_some();
+        if self.settings.port == port && had_server {
+            if self.last_error.as_deref().is_some_and(|e| e.starts_with("server:")) {
+                self.last_error = None;
+                self.push_snapshot();
+            }
+            return;
+        }
+
+        let bound = match self.bind_server(port).await {
+            Ok(bound) => bound,
+            Err(e) => {
+                self.last_error = Some(format!("server: {e:#}"));
+                self.push_snapshot();
+                return;
+            }
+        };
+
+        // The new listener is already bound; now close old streams and swap.
+        self.stop_server().await;
+        self.server = Some(bound.handle);
+        self.url = bound.url;
+        self.settings.port = port;
+        self.save_settings();
+        if self.last_error.as_deref().is_some_and(|e| e.starts_with("server:")) {
+            self.last_error = None;
+        }
+        self.push_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    fn free_port() -> u16 {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    fn test_actor(port: u16) -> Actor {
+        let settings = Settings { channels: Channels::Mono, mode: OutputMode::Both, port };
+        let shared = Shared::new(&settings);
+        let (evt_tx, _evt_rx) = mpsc::unbounded_channel();
+        let (audio_tx, _audio_rx) = mpsc::unbounded_channel();
+        Actor {
+            shared,
+            settings,
+            evt_tx,
+            audio_tx,
+            state: RunState::Idle,
+            previous_sink: None,
+            url: None,
+            last_error: None,
+            server: None,
+            chunk_rate: 0,
+            chunks_this_sec: 0,
+            next_index: 0,
+            save_settings_enabled: false,
+        }
+    }
+
+    async fn http_get(port: u16) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn failed_port_change_keeps_old_server_settings_and_url() {
+        let old_port = free_port();
+        let blocker = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let blocked_port = blocker.local_addr().unwrap().port();
+
+        let mut actor = test_actor(old_port);
+        actor.start_initial_server().await.unwrap();
+        let old_url = actor.url.clone();
+        assert!(old_url.as_deref().unwrap().contains(&format!(":{old_port}/")));
+
+        actor.set_port(blocked_port).await;
+
+        assert_eq!(actor.settings.port, old_port, "port setting must roll back");
+        assert_eq!(actor.url, old_url, "URL must stay on the old server");
+        assert!(actor.server.is_some(), "old listener must remain active");
+        let err = actor.last_error.clone().expect("error should be recorded");
+        assert!(err.starts_with("server:"), "{err}");
+        assert!(err.contains(&blocked_port.to_string()), "{err}");
+
+        let snap = actor.shared.snapshot();
+        assert_eq!(snap.port, old_port);
+        assert_eq!(snap.url, old_url);
+        assert!(snap.last_error.unwrap().starts_with("server:"));
+
+        let resp = http_get(old_port).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "old server should still answer: {resp}");
+        drop(blocker);
+        actor.stop_server().await;
+    }
+
+    #[tokio::test]
+    async fn successful_port_change_swaps_server_and_closes_old_websocket() {
+        let old_port = free_port();
+        let new_port = free_port();
+        let mut actor = test_actor(old_port);
+        actor.start_initial_server().await.unwrap();
+
+        // Open a WebSocket on the old server.
+        let mut ws = TcpStream::connect(("127.0.0.1", old_port)).await.unwrap();
+        let req = format!(
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{old_port}\r\nUpgrade: websocket\r\n\
+             Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:{old_port}\r\n\
+             User-Agent: test\r\n\r\n"
+        );
+        ws.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(2), ws.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let head = String::from_utf8_lossy(&buf[..n]);
+        assert!(head.starts_with("HTTP/1.1 101"), "upgrade failed: {head}");
+
+        actor.set_port(new_port).await;
+
+        assert_eq!(actor.settings.port, new_port);
+        assert!(actor.url.as_deref().unwrap().contains(&format!(":{new_port}/")));
+        assert!(actor.last_error.is_none());
+        let snap = actor.shared.snapshot();
+        assert_eq!(snap.port, new_port);
+        assert!(snap.url.unwrap().contains(&format!(":{new_port}/")));
+
+        let resp = http_get(new_port).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "new server should answer: {resp}");
+
+        // Old listener must stop accepting.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match TcpStream::connect(("127.0.0.1", old_port)).await {
+                Err(_) => break,
+                Ok(_) if Instant::now() >= deadline => panic!("old listener still accepting"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+
+        // Old WebSocket must be closed explicitly, not left attached to the old server.
+        let mut closed = false;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(250), ws.read(&mut buf)).await {
+                Ok(Ok(0)) | Ok(Err(_)) => {
+                    closed = true;
+                    break;
+                }
+                Ok(Ok(_)) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(closed, "old WebSocket did not close after port change");
+        actor.stop_server().await;
     }
 }

@@ -110,8 +110,11 @@ PipeWire/PulseAudio. Everything else stays in-process.
 4. Adjust gain, mute, buffer, output mode, and channel layout from the phone page or PC window.
 
 Closing the window (or Ctrl-C in headless mode) stops streaming and restores your previous
-default output. Change the port in the Connect dialog or with `--port`. Open the app via the LAN
-IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
+default output. Change the port in the Connect dialog or with `--port`. The new port is bound
+before the old server is replaced; if binding fails, the old port and address keep working.
+After a successful port change, connected phones are disconnected and must scan the new QR code
+or open the new address (close and reopen **Connect a phone…** to refresh it). Open the app via
+the LAN IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
 
 **Phone page notes:**
 
