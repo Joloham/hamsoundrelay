@@ -116,6 +116,11 @@ After a successful port change, connected phones are disconnected and must scan 
 or open the new address (close and reopen **Connect a phone…** to refresh it). Open the app via
 the LAN IP or `localhost`; other hostnames are rejected to prevent DNS rebinding.
 
+**LAN privacy:** there is no login or pairing token. Anyone on the same network who can reach the
+server port can listen to the PC audio stream, and the phone page and WebSocket use unencrypted
+plain HTTP. Use it only on a network you trust and keep the port firewalled from untrusted
+networks.
+
 **Phone page notes:**
 
 - Audio starts only after the first tap, because mobile browsers block autoplay.
@@ -179,6 +184,7 @@ migrated automatically where present.
 ## Limitations
 
 - Plain HTTP only: no HTTPS, wake lock, or mDNS discovery (use the QR code/URL).
+- No authentication or pairing token: anyone on the LAN who can reach the port can hear PC audio.
 - No per-app routing — all system audio goes through the virtual output.
 - One layout at a time (mono or stereo, 48 kHz); the phone resamples if needed.
 - No native phone app and no Opus/WebRTC transport yet.

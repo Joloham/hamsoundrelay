@@ -336,6 +336,18 @@ fn build_window(
     note.set_margin_end(4);
     content.append(&note);
 
+    let privacy = gtk::Label::new(Some(
+        "LAN privacy: anyone on your network who can reach the server port can listen to this \
+         PC's audio, and the phone page uses unencrypted HTTP. There is no password or pairing token.",
+    ));
+    privacy.add_css_class("dim-label");
+    privacy.add_css_class("caption");
+    privacy.set_wrap(true);
+    privacy.set_xalign(0.0);
+    privacy.set_margin_start(4);
+    privacy.set_margin_end(4);
+    content.append(&privacy);
+
     // Keep the preference cards readable when the window is tiled or maximized.
     let clamp = adw::Clamp::builder()
         .maximum_size(560)
@@ -559,6 +571,16 @@ fn open_connect_dialog(parent: &adw::ApplicationWindow, shared: &Arc<Shared>, ha
     hint.set_xalign(0.5);
     hint.set_justify(gtk::Justification::Center);
     body.append(&hint);
+
+    let privacy = gtk::Label::new(Some(
+        "Anyone on your network who can reach this address can hear this PC's audio. \
+         The connection is unencrypted plain HTTP, with no password or pairing token.",
+    ));
+    privacy.add_css_class("dim-label");
+    privacy.add_css_class("caption");
+    privacy.set_wrap(true);
+    privacy.set_justify(gtk::Justification::Center);
+    body.append(&privacy);
 
     // QR code rendered with cairo on a rounded white card.
     let qr_data: Option<(usize, Vec<bool>)> = if has_server {
