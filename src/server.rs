@@ -249,8 +249,14 @@ async fn guard_request(req: Request, next: Next) -> Response {
     resp
 }
 
+const VERSION_PLACEHOLDER: &str = "{{VERSION}}";
+
+fn render_index() -> String {
+    INDEX_HTML.replace(VERSION_PLACEHOLDER, env!("CARGO_PKG_VERSION"))
+}
+
 async fn index() -> impl IntoResponse {
-    ([(header::CACHE_CONTROL, "no-store")], Html(INDEX_HTML))
+    ([(header::CACHE_CONTROL, "no-store")], Html(render_index()))
 }
 
 async fn app_js() -> impl IntoResponse {
@@ -672,6 +678,16 @@ mod tests {
         assert_eq!(parse_status_update(r#"{"type":"status"}"#), Some((0, 0)));
         assert_eq!(parse_status_update(r#"{"type":"hello","bufferMs":10}"#), None);
         assert_eq!(parse_status_update("not json"), None);
+    }
+
+    #[test]
+    fn phone_page_embeds_current_version_without_placeholder() {
+        let html = render_index();
+        assert!(
+            html.contains(&format!("Ham Sound Relay v{}", env!("CARGO_PKG_VERSION"))),
+            "rendered page should contain the package version"
+        );
+        assert!(!html.contains(VERSION_PLACEHOLDER), "placeholder was not replaced");
     }
 
     #[tokio::test]

@@ -348,6 +348,16 @@ fn build_window(
     privacy.set_margin_end(4);
     content.append(&privacy);
 
+    let version_label = gtk::Label::new(Some(&format!(
+        "Ham Sound Relay v{}",
+        env!("CARGO_PKG_VERSION")
+    )));
+    version_label.add_css_class("dim-label");
+    version_label.add_css_class("caption");
+    version_label.set_halign(gtk::Align::Center);
+    version_label.set_margin_top(4);
+    content.append(&version_label);
+
     // Keep the preference cards readable when the window is tiled or maximized.
     let clamp = adw::Clamp::builder()
         .maximum_size(560)
