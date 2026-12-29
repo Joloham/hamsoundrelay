@@ -37,18 +37,19 @@ jobs:
       - name: Install Flatpak
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak
-      - name: Install GNOME 51 runtime, SDK, Rust extension, and Builder
+          sudo apt-get install -y flatpak flatpak-builder
+      - name: Install GNOME 51 runtime, SDK, and Rust extension
         run: |
-          sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          sudo flatpak install -y flathub \
+          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub \
             org.gnome.Platform//51 \
             org.gnome.Sdk//51 \
-            org.freedesktop.Sdk.Extension.rust-stable//26.08 \
-            org.flatpak.Builder
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+          flatpak-builder --version
+          flatpak info org.gnome.Sdk//51 | head -12
       - name: Build Flatpak
         run: |
-          flatpak run --cwd="$GITHUB_WORKSPACE" org.flatpak.Builder --user --install --force-clean \
+          flatpak-builder --user --install --force-clean --disable-rofiles-fuse \
             --repo=flatpak/.flatpak-builder/repo \
             --state-dir=flatpak/.flatpak-builder \
             flatpak/build-dir flatpak/io.github.joloham.HamSoundRelay.yml
