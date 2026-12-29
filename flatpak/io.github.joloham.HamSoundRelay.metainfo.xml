@@ -23,9 +23,11 @@
       if the app is killed, the next launch (or “ham-sound-relay --restore”) cleans up.
     </p>
     <p>
-      Known limitations: the phone page needs a secure context for a wake lock, so the
-      screen may sleep and pause audio in some mobile browsers. Keep the page in the
-      foreground while listening. Per-app routing is not supported yet.
+      Known limitations: there is no authentication and the phone page uses plain HTTP, so
+      anyone on the same network who can reach the server port can hear PC audio. The phone
+      page also needs a secure context for a wake lock, so the screen may sleep and pause
+      audio in some mobile browsers. Keep the page in the foreground while listening.
+      Per-app routing is not supported yet.
     </p>
   </description>
   <launchable type="desktop-id">io.github.joloham.HamSoundRelay.desktop</launchable>
@@ -45,6 +47,23 @@
   <url type="homepage">https://github.com/Joloham/hamsoundrelay</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.2" date="2026-12-29">
+      <description>
+        <p>Reliability, privacy, and single-instance fixes.</p>
+        <p>
+          Upgrade note: quit any running 0.2.1 (or older) instance before launching 0.2.2.
+          Older versions do not hold the single-instance lock; starting 0.2.2 alongside one
+          can leave two instances competing for the default audio output.
+        </p>
+        <ul>
+          <li>Single-instance lock shared by native and Flatpak builds; a second GUI launch activates the existing window, while headless and --restore refuse while another instance is running.</li>
+          <li>Port changes now bind the new port before replacing the old server; failures keep the old port and address, and successful changes close old phone connections so they can rescan the new QR code.</li>
+          <li>Headless mode exits non-zero immediately when the initial port cannot be bound.</li>
+          <li>Added a LAN privacy warning explaining that anyone who can reach the port can hear PC audio over unencrypted HTTP.</li>
+          <li>Show the app version in the PC window and on the phone page.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-28">
       <description>
         <p>Documentation and phone-page wording clarifications.</p>

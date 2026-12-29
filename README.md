@@ -50,6 +50,10 @@ Uninstall with:
 flatpak uninstall --user io.github.joloham.HamSoundRelay
 ```
 
+**Upgrading from 0.2.1 or older:** quit any running instance before launching 0.2.2. Older
+versions do not hold the single-instance lock, so starting 0.2.2 while one is still running can
+leave two instances competing for the default audio output.
+
 ## Build the Flatpak
 
 The manifest is `flatpak/io.github.joloham.HamSoundRelay.yml`; `flatpak/cargo-sources.json`
