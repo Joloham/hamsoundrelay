@@ -3,6 +3,7 @@
 use crate::config::{Channels, OutputMode, Settings};
 use crate::core::{Command, CoreHandle};
 use crate::shared::{Listener, RunState, Shared, Snapshot};
+use crate::singleton::{Activation, InstanceControl};
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -14,6 +15,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio::runtime::Handle as RtHandle;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 const APP_ID: &str = "io.github.joloham.HamSoundRelay";
 
@@ -65,21 +67,99 @@ pub fn run(
     handle: &CoreHandle,
     shared: Arc<Shared>,
     settings: &Settings,
+    control: InstanceControl,
+    activation_rx: UnboundedReceiver<Activation>,
 ) {
     let app = adw::Application::builder().application_id(APP_ID).build();
+    let window_slot: Rc<RefCell<Option<adw::ApplicationWindow>>> = Rc::new(RefCell::new(None));
+    let activation_rx = Rc::new(RefCell::new(Some(activation_rx)));
 
     {
         let handle = handle.clone();
         let shared = shared.clone();
         let rt_handle = rt.handle().clone();
         let settings = settings.clone();
+        let control = control.clone();
+        let window_slot = window_slot.clone();
+        let activation_rx = activation_rx.clone();
         app.connect_activate(move |app| {
+            if let Some(window) = window_slot.borrow().as_ref() {
+                window.present();
+                return;
+            }
             install_css();
-            build_window(app, &handle, &shared, &rt_handle, &settings);
+            let window = build_window(app, &handle, &shared, &rt_handle, &settings, &control);
+            if let Some(rx) = activation_rx.borrow_mut().take() {
+                let window = window.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let mut rx = rx;
+                    while let Some(activation) = rx.recv().await {
+                        if let Some(token) = activation.token {
+                            window.set_startup_id(&token);
+                        }
+                        window.present();
+                    }
+                });
+            }
+            *window_slot.borrow_mut() = Some(window);
+            control.mark_gui_ready();
         });
     }
 
     // gtk::Application::run never returns until the last window closes.
+    let args: Vec<String> = std::env::args().take(1).collect();
+    let _ = app.run_with_args::<&str>(&args.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// Show a small blocking notice window (best effort; used when the lock is held
+/// by a headless instance). Does nothing when no graphical display is available.
+pub fn show_message_dialog(title: &str, body: &str) {
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return;
+    }
+    let app = adw::Application::builder()
+        .application_id("io.github.joloham.HamSoundRelay.Notice")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let title = title.to_string();
+    let body = body.to_string();
+    app.connect_activate(move |app| {
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title(&title)
+            .default_width(420)
+            .resizable(false)
+            .build();
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        content.set_margin_top(20);
+        content.set_margin_bottom(20);
+        content.set_margin_start(24);
+        content.set_margin_end(24);
+        let heading = gtk::Label::new(Some(&title));
+        heading.add_css_class("title-3");
+        heading.set_wrap(true);
+        heading.set_xalign(0.0);
+        let detail = gtk::Label::new(Some(&body));
+        detail.add_css_class("dim-label");
+        detail.set_wrap(true);
+        detail.set_xalign(0.0);
+        let ok = gtk::Button::with_label("OK");
+        ok.add_css_class("pill");
+        ok.add_css_class("suggested-action");
+        ok.set_halign(gtk::Align::Center);
+        let win = window.clone();
+        ok.connect_clicked(move |_| {
+            win.close();
+        });
+        content.append(&heading);
+        content.append(&detail);
+        content.append(&ok);
+        toolbar.set_content(Some(&content));
+        window.set_content(Some(&toolbar));
+        window.present();
+    });
     let args: Vec<String> = std::env::args().take(1).collect();
     let _ = app.run_with_args::<&str>(&args.iter().map(String::as_str).collect::<Vec<_>>());
 }
@@ -90,7 +170,8 @@ fn build_window(
     shared: &Arc<Shared>,
     rt: &RtHandle,
     settings: &Settings,
-) {
+    control: &InstanceControl,
+) -> adw::ApplicationWindow {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Ham Sound Relay")
@@ -300,7 +381,9 @@ fn build_window(
     {
         let handle = handle.clone();
         let rt = rt.clone();
+        let control = control.clone();
         window.connect_close_request(move |_| {
+            control.mark_shutting_down();
             let (tx, rx) = tokio::sync::oneshot::channel();
             handle.send(Command::Shutdown(tx));
             let _ = rt.block_on(async { tokio::time::timeout(Duration::from_secs(4), rx).await });
@@ -308,7 +391,11 @@ fn build_window(
         });
     }
 
+    if let Some(token) = crate::singleton::activation_token_from_env() {
+        window.set_startup_id(&token);
+    }
     window.present();
+    window
 }
 
 fn listener_subtitle(l: &Listener) -> String {

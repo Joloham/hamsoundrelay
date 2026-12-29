@@ -18,7 +18,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpulse-dev pkg-config
+          sudo apt-get install -y libpulse-dev pkg-config pulseaudio
       - name: Run Rust tests
         run: cargo test --locked --no-default-features
       - uses: actions/setup-node@v4
